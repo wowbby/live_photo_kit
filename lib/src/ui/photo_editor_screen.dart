@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import '../media/media_asset.dart';
 import '../media/media_bridge.dart';
@@ -41,7 +42,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
   bool _saving = false;
   bool _allowPop = false;
   bool _askingToLeave = false;
-  _Tool _tool = _Tool.crop;
+  _Tool? _tool;
   Color _color = Colors.red;
   double _brush = .012;
   double _textSize = .075;
@@ -188,8 +189,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
       (point.dx / size.width).clamp(0.0, 1.0),
       (point.dy / size.height).clamp(0.0, 1.0));
 
-  void _startPan(DragStartDetails details, Size size) {
-    final point = _normalized(details.localPosition, size);
+  void _startPan(Offset point, Size size) {
     setState(() {
       _panStart = point;
       _gestureStart = _recipe;
@@ -240,10 +240,9 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
     return id;
   }
 
-  void _updatePan(DragUpdateDetails details, Size size) {
+  void _updatePan(Offset point) {
     final before = _gestureStart;
     if (before == null || _panStart == null) return;
-    final point = _normalized(details.localPosition, size);
     if (_tool == _Tool.draw) {
       final last = _recipe.strokes.last;
       setState(() => _recipe = _recipe.copyWith(strokes: [
@@ -386,50 +385,71 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
             .toList()));
   }
 
-  Widget _canvas() => LayoutBuilder(builder: (context, constraints) {
+  Widget _canvas(double centerY) =>
+      LayoutBuilder(builder: (context, constraints) {
         final source = _rotatedSize;
-        final scale = math.min(constraints.maxWidth / source.width,
-            constraints.maxHeight / source.height);
+        final visible = _tool == _Tool.crop
+            ? const Rect.fromLTWH(0, 0, 1, 1)
+            : _recipe.crop;
+        final scale = math.min(
+            constraints.maxWidth / (source.width * visible.width),
+            constraints.maxHeight / (source.height * visible.height));
         final size = Size(source.width * scale, source.height * scale);
-        return Center(
-            child: SizedBox(
-          width: size.width,
-          height: size.height,
-          child: GestureDetector(
-            key: const Key('editor-canvas'),
-            behavior: HitTestBehavior.opaque,
-            onPanStart: (event) => _startPan(event, size),
-            onPanUpdate: (event) => _updatePan(event, size),
-            onPanEnd: (_) => _endPan(),
-            onPanCancel: _cancelPan,
-            onTapUp: (event) {
-              final point = _normalized(event.localPosition, size);
-              if (_tool == _Tool.text) {
-                setState(() => _selectedLabel = _nearestLabel(point, size));
-              } else if (_tool == _Tool.draw) {
-                _commit(_recipe.copyWith(strokes: [
-                  ..._recipe.strokes,
-                  EditStroke(points: [point], color: _color, width: _brush)
-                ]));
-              }
-            },
-            child: CustomPaint(
-                painter: _EditorPainter(_image!, _recipe,
-                    showHandles: _tool == _Tool.crop,
-                    selectedLabel: _activeLabel)),
+        final crop = Rect.fromLTRB(
+            visible.left * size.width,
+            visible.top * size.height,
+            visible.right * size.width,
+            visible.bottom * size.height);
+        final top = (centerY - crop.height / 2)
+            .clamp(0.0, math.max(0.0, constraints.maxHeight - crop.height))
+            .toDouble();
+        Offset imagePoint(Offset local) =>
+            _normalized(local + crop.topLeft, size);
+        return Stack(children: [
+          Positioned(
+            left: (constraints.maxWidth - crop.width) / 2,
+            top: top,
+            width: crop.width,
+            height: crop.height,
+            child: GestureDetector(
+              key: const Key('editor-canvas'),
+              behavior: HitTestBehavior.opaque,
+              onPanStart: _tool == null
+                  ? null
+                  : (event) => _startPan(imagePoint(event.localPosition), size),
+              onPanUpdate: _tool == null
+                  ? null
+                  : (event) => _updatePan(imagePoint(event.localPosition)),
+              onPanEnd: _tool == null ? null : (_) => _endPan(),
+              onPanCancel: _tool == null ? null : _cancelPan,
+              onTapUp: _tool != _Tool.text && _tool != _Tool.draw
+                  ? null
+                  : (event) {
+                      final point = imagePoint(event.localPosition);
+                      if (_tool == _Tool.text) {
+                        setState(
+                            () => _selectedLabel = _nearestLabel(point, size));
+                      } else {
+                        _commit(_recipe.copyWith(strokes: [
+                          ..._recipe.strokes,
+                          EditStroke(
+                              points: [point], color: _color, width: _brush),
+                        ]));
+                      }
+                    },
+              child: CustomPaint(
+                  painter: _EditorPainter(_image!, _recipe,
+                      imageSize: size,
+                      origin: crop.topLeft,
+                      showHandles: _tool == _Tool.crop,
+                      selectedLabel:
+                          _tool == _Tool.text ? _activeLabel : null)),
+            ),
           ),
-        ));
+        ]);
       });
 
-  Widget _tools() => Column(mainAxisSize: MainAxisSize.min, children: [
-        Text(
-            switch (_tool) {
-              _Tool.crop => '拖动四角自由裁剪，拖动选区移动',
-              _Tool.draw => '在照片上涂画，可选择颜色和粗细',
-              _Tool.text => '拖动文字调整位置，点选文字后可修改',
-            },
-            textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: 13, color: MediaStyle.muted)),
+  Widget _toolOptions() => Column(mainAxisSize: MainAxisSize.min, children: [
         if (_tool == _Tool.crop)
           Wrap(alignment: WrapAlignment.center, children: [
             for (final entry in <String, double?>{
@@ -442,6 +462,12 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
               TextButton(
                   onPressed: () => _setAspect(entry.value),
                   child: Text(entry.key)),
+            TextButton(
+                key: const Key('editor-reset'),
+                onPressed: _recipe.isIdentity
+                    ? null
+                    : () => _commit(PhotoEditRecipe()),
+                child: const Text('还原')),
           ])
         else ...[
           Wrap(alignment: WrapAlignment.center, children: [
@@ -509,6 +535,11 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
                 }
               },
             )),
+            if (_tool == _Tool.text)
+              IconButton(
+                  tooltip: '添加文字',
+                  onPressed: () => _addText(),
+                  icon: const Icon(Icons.add)),
             if (_tool == _Tool.text && _activeLabel != null) ...[
               IconButton(
                   tooltip: '修改文字',
@@ -527,203 +558,252 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
             ],
           ]),
         ],
-        LayoutBuilder(
-            builder: (context, constraints) => SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: ConstrainedBox(
-                    constraints: BoxConstraints(minWidth: constraints.maxWidth),
-                    child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                        children: [
-                          _toolButton(
-                              '裁剪',
-                              Icons.crop,
-                              'editor-crop',
-                              () => setState(() => _tool = _Tool.crop),
-                              _tool == _Tool.crop),
-                          _toolButton(
-                              '镜像',
-                              Icons.flip,
-                              'editor-mirror',
-                              () => _commit(_recipe.flipHorizontal()),
-                              _recipe.mirrored),
-                          _toolButton('旋转', Icons.rotate_right, 'editor-rotate',
-                              () => _commit(_recipe.rotateClockwise()), false),
-                          _toolButton(
-                              '涂鸦',
-                              Icons.gesture,
-                              'editor-draw',
-                              () => setState(() => _tool = _Tool.draw),
-                              _tool == _Tool.draw),
-                          _toolButton('文字', Icons.text_fields, 'editor-text',
-                              () => _addText(), _tool == _Tool.text),
-                        ])))),
-        const Padding(
-            padding: EdgeInsets.fromLTRB(16, 8, 16, 8),
-            child: Text('生成静态副本 · 保留原片 · 最长边 4096 像素',
-                textAlign: TextAlign.center,
-                style: TextStyle(fontSize: 12, color: MediaStyle.muted))),
       ]);
 
-  Widget _toolButton(String text, IconData icon, String key,
-          VoidCallback action, bool active) =>
+  void _toggleTool(_Tool next) {
+    if (_tool == next) {
+      setState(() => _tool = null);
+    } else if (next == _Tool.text && _recipe.labels.isEmpty) {
+      _addText();
+    } else {
+      setState(() => _tool = next);
+    }
+  }
+
+  Widget _toolButton(
+          String label, IconData icon, String key, VoidCallback action,
+          {bool? selected}) =>
       Semantics(
-          selected: active,
+        selected: selected,
+        child: IconButton(
+          key: Key(key),
+          tooltip: label,
+          onPressed: action,
+          color: selected == true ? MediaGridCheck.selectedColor : Colors.white,
+          icon: Icon(icon, size: 26),
+        ),
+      );
+
+  Widget _toolRow() => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            _toolButton(
+                '涂鸦', Icons.edit, 'editor-draw', () => _toggleTool(_Tool.draw),
+                selected: _tool == _Tool.draw),
+            _toolButton('文字', Icons.text_fields, 'editor-text',
+                () => _toggleTool(_Tool.text),
+                selected: _tool == _Tool.text),
+            _toolButton(
+                '裁剪', Icons.crop, 'editor-crop', () => _toggleTool(_Tool.crop),
+                selected: _tool == _Tool.crop),
+            _toolButton('镜像', Icons.flip, 'editor-mirror',
+                () => _commit(_recipe.flipHorizontal()),
+                selected: _recipe.mirrored),
+            _toolButton('旋转', Icons.rotate_right, 'editor-rotate',
+                () => _commit(_recipe.rotateClockwise())),
+          ]),
+        ),
+      );
+
+  Widget _topBar(double height) => Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        child: SizedBox(
+          height: height,
+          child: Row(children: [
+            TextButton(
+                key: const Key('editor-cancel'),
+                onPressed: _saving ? null : _cancel,
+                style: TextButton.styleFrom(
+                    foregroundColor: Colors.white,
+                    textStyle: const TextStyle(fontSize: 16),
+                    padding: const EdgeInsets.symmetric(horizontal: 8)),
+                child: const Text('取消')),
+            const Spacer(),
+            IconButton(
+                key: const Key('editor-undo'),
+                tooltip: '撤销',
+                color: Colors.white,
+                disabledColor: Colors.white54,
+                onPressed: _saving || _undo.isEmpty || _gestureStart != null
+                    ? null
+                    : _undoEdit,
+                icon: const Icon(Icons.undo)),
+            IconButton(
+                key: const Key('editor-redo'),
+                tooltip: '重做',
+                color: Colors.white,
+                disabledColor: Colors.white54,
+                onPressed: _saving || _redo.isEmpty || _gestureStart != null
+                    ? null
+                    : _redoEdit,
+                icon: const Icon(Icons.redo)),
+          ]),
+        ),
+      );
+
+  Widget _applyButton() => Align(
+        alignment: Alignment.centerRight,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
           child: TextButton(
-              key: Key(key),
-              onPressed: action,
-              style: TextButton.styleFrom(
-                  foregroundColor: active ? MediaStyle.accent : MediaStyle.ink,
-                  backgroundColor: active ? MediaStyle.raised : null,
-                  minimumSize: const Size(52, 50),
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10)),
-                  textStyle: const TextStyle(
-                      fontSize: 13, fontWeight: FontWeight.w500)),
-              child: Column(mainAxisSize: MainAxisSize.min, children: [
-                Icon(icon, size: 22),
-                const SizedBox(height: 2),
-                Text(text)
-              ])));
+            key: const Key('editor-apply'),
+            onPressed:
+                _loading || _saving || _image == null || _gestureStart != null
+                    ? null
+                    : _apply,
+            style: TextButton.styleFrom(
+              foregroundColor: Colors.white,
+              minimumSize: const Size(51, 32),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              tapTargetSize: MaterialTapTargetSize.padded,
+              textStyle:
+                  const TextStyle(fontSize: 14, fontWeight: FontWeight.w600),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(6)),
+            ).copyWith(
+                backgroundColor: WidgetStateProperty.resolveWith((states) =>
+                    states.contains(WidgetState.disabled) && !_saving
+                        ? Colors.white24
+                        : MediaGridCheck.selectedColor)),
+            child: _saving
+                ? const SizedBox.square(
+                    dimension: 16,
+                    child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: Colors.white,
+                        semanticsLabel: '正在保存'))
+                : const Text('完成'),
+          ),
+        ),
+      );
+
+  Widget _workspace(double centerY) => LayoutBuilder(builder: (context, space) {
+        return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (_error != null)
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: space.maxHeight * .4),
+                  child: SingleChildScrollView(
+                      child: Semantics(
+                    liveRegion: true,
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 16, vertical: 4),
+                      child: Text(_error!,
+                          style: const TextStyle(color: MediaStyle.warning)),
+                    ),
+                  )),
+                ),
+              Expanded(
+                  child: _loading
+                      ? const Center(child: CircularProgressIndicator())
+                      : _image == null
+                          ? Center(
+                              child: TextButton(
+                                  onPressed: _load,
+                                  child: const Text('重试读取原图')))
+                          : AbsorbPointer(
+                              absorbing: _saving, child: _canvas(centerY))),
+              if (_image != null && _tool != null)
+                ConstrainedBox(
+                  constraints: BoxConstraints(maxHeight: space.maxHeight * .48),
+                  child: AbsorbPointer(
+                    absorbing: _saving || _gestureStart != null,
+                    child: SingleChildScrollView(child: _toolOptions()),
+                  ),
+                ),
+            ]);
+      });
 
   @override
-  Widget build(BuildContext context) => Theme(
+  Widget build(BuildContext context) {
+    final padding = MediaQuery.paddingOf(context);
+    final headerHeight =
+        math.max(48.0, MediaQuery.textScalerOf(context).scale(16) * 1.5 + 12);
+    return Theme(
       data: MediaStyle.theme,
-      child: PopScope(
-        canPop: _allowPop,
-        onPopInvokedWithResult: (didPop, result) {
-          if (!didPop) _cancel();
-        },
-        child: Scaffold(
-          backgroundColor: Colors.black,
-          appBar: AppBar(
-              backgroundColor: MediaStyle.canvas,
-              automaticallyImplyLeading: false,
-              leadingWidth: 64,
-              leading: TextButton(
-                  key: const Key('editor-cancel'),
-                  onPressed: _saving ? null : _cancel,
-                  style: TextButton.styleFrom(foregroundColor: MediaStyle.ink),
-                  child: const Text('取消')),
-              title: const Text('编辑照片'),
-              actions: [
-                TextButton(
-                    key: const Key('editor-apply'),
-                    style: MediaStyle.primary,
-                    onPressed:
-                        _loading || _saving || _image == null ? null : _apply,
-                    child: _saving
-                        ? const SizedBox(
-                            width: 20,
-                            height: 20,
-                            child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Text('完成')),
-                const SizedBox(width: 12),
-              ]),
-          body: SafeArea(
-              child: AbsorbPointer(
-                  absorbing: _saving,
-                  child: LayoutBuilder(
-                      builder: (context, bounds) => Column(children: [
-                            Row(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  IconButton(
-                                      tooltip: '撤销',
-                                      onPressed:
-                                          _undo.isEmpty || _gestureStart != null
-                                              ? null
-                                              : _undoEdit,
-                                      icon: const Icon(Icons.undo)),
-                                  IconButton(
-                                      tooltip: '重做',
-                                      onPressed:
-                                          _redo.isEmpty || _gestureStart != null
-                                              ? null
-                                              : _redoEdit,
-                                      icon: const Icon(Icons.redo)),
-                                  TextButton(
-                                      onPressed: _image == null ||
-                                              _recipe.isIdentity ||
-                                              _gestureStart != null
-                                          ? null
-                                          : () => _commit(PhotoEditRecipe()),
-                                      child: const Text('还原')),
-                                ]),
-                            if (_error != null)
-                              Padding(
-                                  padding: const EdgeInsets.all(12),
-                                  child: Text(_error!,
-                                      maxLines: 3,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: const TextStyle(
-                                          color: MediaStyle.warning))),
-                            Expanded(
-                                child: _loading
-                                    ? const Center(
-                                        child: CircularProgressIndicator())
-                                    : _image == null
-                                        ? Center(
-                                            child: TextButton(
-                                                onPressed: _load,
-                                                child: const Text('重试读取原图')))
-                                        : Padding(
-                                            padding: const EdgeInsets.symmetric(
-                                                horizontal: 12, vertical: 8),
-                                            child: _canvas())),
-                            if (_image != null)
-                              AbsorbPointer(
-                                  absorbing: _gestureStart != null,
-                                  child: Container(
-                                      constraints: BoxConstraints(
-                                          maxHeight: bounds.maxHeight * .48),
-                                      decoration: const BoxDecoration(
-                                          color: MediaStyle.surface,
-                                          border: Border(
-                                              top: BorderSide(
-                                                  color: MediaStyle.line,
-                                                  width: .5))),
-                                      width: double.infinity,
-                                      padding: const EdgeInsets.only(top: 10),
-                                      child: SingleChildScrollView(
-                                          child: _tools()))),
-                          ])))),
+      child: AnnotatedRegion<SystemUiOverlayStyle>(
+        value: SystemUiOverlayStyle.light,
+        child: PopScope(
+          canPop: _allowPop,
+          onPopInvokedWithResult: (didPop, result) {
+            if (!didPop) _cancel();
+          },
+          child: Scaffold(
+            backgroundColor: Colors.black,
+            resizeToAvoidBottomInset: false,
+            body: SafeArea(
+              child: LayoutBuilder(builder: (context, bounds) {
+                // Keep a landscape photograph on the screen centre, even though
+                // the controls below it occupy more space than those above it.
+                final centerY =
+                    (bounds.maxHeight + padding.bottom - padding.top) / 2 -
+                        headerHeight;
+                return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      _topBar(headerHeight),
+                      Expanded(child: _workspace(centerY)),
+                      if (_image != null)
+                        Align(
+                          alignment: Alignment.centerLeft,
+                          child: AbsorbPointer(
+                              absorbing: _saving || _gestureStart != null,
+                              child: _toolRow()),
+                        ),
+                      const Divider(
+                          height: 1, thickness: .5, color: Colors.white24),
+                      _applyButton(),
+                    ]);
+              }),
+            ),
+          ),
         ),
-      ));
+      ),
+    );
+  }
 }
 
 class _EditorPainter extends CustomPainter {
   _EditorPainter(this.image, this.recipe,
-      {required this.showHandles, this.selectedLabel});
+      {required this.imageSize,
+      required this.origin,
+      required this.showHandles,
+      this.selectedLabel});
   final ui.Image image;
   final PhotoEditRecipe recipe;
+  final Size imageSize;
+  final Offset origin;
   final bool showHandles;
   final EditLabel? selectedLabel;
 
   @override
-  void paint(Canvas canvas, Size size) {
+  void paint(Canvas canvas, Size viewport) {
+    final size = imageSize;
     canvas.save();
-    canvas.clipRect(Offset.zero & size);
+    canvas.clipRect(Offset.zero & viewport);
+    canvas.translate(-origin.dx, -origin.dy);
     paintPhotoEdit(canvas, size, image, recipe);
     final crop = Rect.fromLTRB(
         recipe.crop.left * size.width,
         recipe.crop.top * size.height,
         recipe.crop.right * size.width,
         recipe.crop.bottom * size.height);
-    final shade = Path()
-      ..fillType = PathFillType.evenOdd
-      ..addRect(Offset.zero & size)
-      ..addRect(crop);
-    canvas.drawPath(shade, Paint()..color = Colors.black54);
-    canvas.drawRect(
-        crop,
-        Paint()
-          ..style = PaintingStyle.stroke
-          ..strokeWidth = 1.5
-          ..color = Colors.white);
     if (showHandles) {
+      final shade = Path()
+        ..fillType = PathFillType.evenOdd
+        ..addRect(Offset.zero & size)
+        ..addRect(crop);
+      canvas.drawPath(shade, Paint()..color = Colors.black54);
+      canvas.drawRect(
+          crop,
+          Paint()
+            ..style = PaintingStyle.stroke
+            ..strokeWidth = 1.5
+            ..color = Colors.white);
       final grid = Paint()
         ..color = Colors.white38
         ..strokeWidth = .7;
