@@ -17,3 +17,7 @@ artifacts/ios-native-tests/local-import-tests
 xcrun swiftc ios/Classes/LocalPairImport.swift ios/Classes/StandaloneVideo.swift ios/NativeTests/LocalPairContainerTests.swift \
   -o artifacts/ios-native-tests/local-container-tests
 artifacts/ios-native-tests/local-container-tests
+
+xcrun swiftc ios/Classes/AlbumVideoPreviewSource.swift ios/NativeTests/AlbumVideoPreviewTests.swift \
+  -o artifacts/ios-native-tests/album-video-preview-tests
+artifacts/ios-native-tests/album-video-preview-tests

@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:wechat_assets_picker/wechat_assets_picker.dart';
 
 import '../ui/media_style.dart';
+import '../ui/inline_motion_view.dart';
+import '../ui/video_reference_preview.dart';
 import 'photo_picker.dart' show PhotoKitException, PhotoKitErrorCode;
 
 Future<String?> selectVideoReference(BuildContext context,
@@ -39,6 +41,34 @@ class _VideoAlbumDelegate extends AssetPickerDelegate {
   const _VideoAlbumDelegate();
 
   @override
+  Future<List<AssetEntity>?> pickAssets(BuildContext context,
+      {Key? key,
+      AssetPickerConfig pickerConfig = const AssetPickerConfig(),
+      PermissionRequestOption? permissionRequestOption,
+      bool useRootNavigator = true,
+      RouteSettings? pageRouteSettings,
+      AssetPickerPageRouteBuilder<List<AssetEntity>>? pageRouteBuilder}) async {
+    final options = permissionRequestOption ?? const PermissionRequestOption();
+    final permission = await permissionCheck(requestOption: options);
+    if (!context.mounted) return null;
+    final grid = _VideoGrid(
+      provider: DefaultAssetPickerProvider(
+          maxAssets: 1,
+          requestType: RequestType.video,
+          filterOptions: pickerConfig.filterOptions),
+      initialPermission: permission,
+      selectPredicate: pickerConfig.selectPredicate,
+      pickerTheme: pickerConfig.pickerTheme,
+    );
+    return Navigator.of(context, rootNavigator: useRootNavigator)
+        .push<List<AssetEntity>>(
+      AssetPickerPageRoute(
+          builder: (_) => AssetPicker<AssetEntity, AssetPathEntity, _VideoGrid>(
+              builder: grid, permissionRequestOption: options)),
+    );
+  }
+
+  @override
   Future<PermissionState> permissionCheck({
     PermissionRequestOption requestOption = const PermissionRequestOption(),
   }) async {
@@ -48,5 +78,88 @@ class _VideoAlbumDelegate extends AssetPickerDelegate {
       throw const PhotoKitException(
           PhotoKitErrorCode.permissionDenied, '未获得照片访问权限。');
     }
+  }
+}
+
+class _VideoGrid
+    extends DefaultAssetPickerBuilderDelegate<DefaultAssetPickerProvider> {
+  _VideoGrid(
+      {required super.provider,
+      required super.initialPermission,
+      required super.selectPredicate,
+      required super.pickerTheme});
+
+  @override
+  Future<void> viewAsset(
+      BuildContext context, int? index, AssetEntity currentAsset) async {
+    if (provider.selectedMaximumAssets &&
+        !provider.selectedAssets.contains(currentAsset)) {
+      return;
+    }
+    final list =
+        index == null ? provider.selectedAssets : provider.currentAssets;
+    final position = list.indexOf(currentAsset);
+    if (position < 0) return;
+    final reverse = effectiveShouldRevertGrid(context);
+    final viewer = _VideoViewer(
+      currentIndex: reverse ? list.length - 1 - position : position,
+      previewAssets: list,
+      themeData: theme,
+      shouldReversePreview: reverse,
+      selectedAssets: provider.selectedAssets,
+      selectorProvider: provider,
+      selectPredicate: selectPredicate,
+      provider: AssetPickerViewerProvider<AssetEntity>(provider.selectedAssets,
+          maxAssets: 1),
+    );
+    final result = await Navigator.of(context)
+        .push<List<AssetEntity>>(AssetPickerViewerPageRoute(
+      builder: (_) => AssetPickerViewer<
+          AssetEntity,
+          AssetPathEntity,
+          AssetPickerViewerProvider<AssetEntity>,
+          _VideoViewer>(builder: viewer),
+    ));
+    if (context.mounted && result != null) Navigator.of(context).pop(result);
+  }
+}
+
+class _VideoViewer extends DefaultAssetPickerViewerBuilderDelegate<
+    AssetPickerViewerProvider<AssetEntity>, DefaultAssetPickerProvider> {
+  _VideoViewer(
+      {required super.currentIndex,
+      required super.previewAssets,
+      required super.themeData,
+      required super.provider,
+      required super.selectedAssets,
+      required super.selectorProvider,
+      required super.selectPredicate,
+      required super.shouldReversePreview})
+      : super(maxAssets: 1);
+
+  @override
+  Widget assetPageBuilder(BuildContext context, int index) {
+    final asset = previewAssets[
+        shouldReversePreview ? previewAssets.length - index - 1 : index];
+    return StreamBuilder<int>(
+        stream: pageStreamController.stream,
+        initialData: currentIndex,
+        builder: (context, page) => page.data == index
+            ? VideoReferencePreview(
+                key: ValueKey(asset.id),
+                poster: Image(
+                    image: AssetEntityImageProvider(asset,
+                        isOriginal: false,
+                        thumbnailSize: const ThumbnailSize.square(800)),
+                    fit: BoxFit.contain,
+                    errorBuilder: (_, __, ___) => const SizedBox.expand()),
+                player: (ready, complete, error, paused) =>
+                    InlineMotionView.albumVideo(
+                        id: asset.id,
+                        paused: paused,
+                        onReady: ready,
+                        onCompleted: (_) => complete(),
+                        onError: error))
+            : const SizedBox.expand());
   }
 }

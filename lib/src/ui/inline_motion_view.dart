@@ -14,8 +14,23 @@ class InlineMotionView extends StatefulWidget {
       required this.platform,
       this.onReady,
       required this.onCompleted,
-      required this.onError});
-  final MediaAsset asset;
+      required this.onError})
+      : albumVideoId = null,
+        paused = false;
+  const InlineMotionView.albumVideo({
+    super.key,
+    required String id,
+    required this.paused,
+    this.onReady,
+    required this.onCompleted,
+    required this.onError,
+  })  : albumVideoId = id,
+        platform = 'ios',
+        asset = null;
+
+  final MediaAsset? asset;
+  final String? albumVideoId;
+  final bool paused;
   final String platform;
   final VoidCallback? onReady;
   final ValueChanged<bool> onCompleted;
@@ -33,7 +48,8 @@ class _InlineMotionViewState extends State<InlineMotionView>
   bool _stopRequested = false;
 
   bool get _recordedReview =>
-      widget.asset.isVideo && widget.asset.metadata['source'] == 'camera';
+      widget.asset?.isVideo == true &&
+      widget.asset?.metadata['source'] == 'camera';
 
   @override
   void initState() {
@@ -58,6 +74,24 @@ class _InlineMotionViewState extends State<InlineMotionView>
     }
   }
 
+  @override
+  void didUpdateWidget(InlineMotionView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.albumVideoId != null && oldWidget.paused != widget.paused) {
+      _setPaused(widget.paused);
+    }
+  }
+
+  Future<void> _setPaused(bool paused) async {
+    try {
+      await _channel?.invokeMethod<void>('setPaused', paused);
+    } on PlatformException catch (error) {
+      if (mounted && !_reported) widget.onError(error);
+    } on MissingPluginException {
+      // A dismissed platform view may already have released its channel.
+    }
+  }
+
   Future<void> _created(int id) async {
     final channel = MethodChannel('$viewType/$id');
     if (!mounted || _reported) {
@@ -75,7 +109,7 @@ class _InlineMotionViewState extends State<InlineMotionView>
       final play = channel.invokeMapMethod<String, Object?>('play');
       // A recording loops until the review page releases the view. The
       // startup watchdog belongs to RecordedVideoPreview and ends at first frame.
-      final result = await (_recordedReview
+      final result = await (_recordedReview || widget.albumVideoId != null
           ? play
           : play.timeout(const Duration(seconds: 120)));
       if (!mounted || _reported) return;
@@ -111,11 +145,12 @@ class _InlineMotionViewState extends State<InlineMotionView>
   @override
   Widget build(BuildContext context) {
     final params = <String, Object?>{
-      'assetId': widget.asset.assetId,
+      if (widget.albumVideoId != null) 'albumVideoId': widget.albumVideoId,
+      'assetId': widget.asset?.assetId,
       if (_recordedReview) 'recordedReview': true,
-      'format': widget.asset.format,
-      'stillPath': widget.asset.stillPath,
-      'videoPath': widget.asset.videoPath
+      'format': widget.asset?.format,
+      'stillPath': widget.asset?.stillPath,
+      'videoPath': widget.asset?.videoPath
     };
     switch (widget.platform) {
       case 'ios':

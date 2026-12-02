@@ -65,6 +65,7 @@ final class InlineMotionPlatformView: NSObject, FlutterPlatformView, PHLivePhoto
     private var portableFailure: NSObjectProtocol?
     private var snapshot: MediaPreviewSnapshot?
     private var recording: RecordedPlaybackFile?
+    private var albumVideo: AlbumVideoPreviewSource?
     private var token: UUID?
     private var requestID = PHLivePhotoRequestIDInvalid
     private var timeout: DispatchWorkItem?
@@ -95,6 +96,11 @@ final class InlineMotionPlatformView: NSObject, FlutterPlatformView, PHLivePhoto
             }
             switch call.method {
             case "play": self.play(result: result)
+            case "setPaused":
+                if self.albumVideo != nil, let paused = call.arguments as? Bool {
+                    if paused { self.portablePlayer?.pause() } else { self.portablePlayer?.play() }
+                }
+                result(nil)
             case "stop": self.stop(); result(nil)
             case "dispose": self.dispose(); result(nil)
             default: result(FlutterMethodNotImplemented)
@@ -117,6 +123,22 @@ final class InlineMotionPlatformView: NSObject, FlutterPlatformView, PHLivePhoto
         }
         token = id
         scheduleTimeout(seconds: 120, id: id, message: "实况资源加载超时。")
+        if let identifier = arguments["albumVideoId"] as? String {
+            guard let source = AlbumVideoPreviewSource(identifier: identifier) else {
+                fail(FlutterError(code: "resource_unavailable", message: "视频已移除或无法访问。", details: nil))
+                return
+            }
+            albumVideo = source
+            source.read { [weak self] url in
+                guard let self = self, self.session.isCurrent(id) else { return }
+                guard let url = url else {
+                    self.fail(FlutterError(code: "resource_unavailable", message: "无法读取视频，请重试或返回相册。", details: nil))
+                    return
+                }
+                self.loadVideo(url: url, id: id)
+            }
+            return
+        }
         if arguments["recordedReview"] as? Bool == true {
             adapter.recordedPlaybackFile(arguments: arguments) { [weak self] file, failure in
                 guard let self = self, self.session.isCurrent(id) else { return }
@@ -183,7 +205,7 @@ final class InlineMotionPlatformView: NSObject, FlutterPlatformView, PHLivePhoto
         surface.playerLayer.videoGravity = .resizeAspect
         let item = AVPlayerItem(url: url)
         let player = AVPlayer(playerItem: item)
-        player.isMuted = recording == nil
+        player.isMuted = recording == nil && albumVideo == nil
         portablePlayer = player; portableSurface = surface
         surface.playerLayer.player = player
         container.addSubview(surface)
@@ -198,7 +220,7 @@ final class InlineMotionPlatformView: NSObject, FlutterPlatformView, PHLivePhoto
             DispatchQueue.main.async {
                 guard let self = self, self.session.isCurrent(id), layer.isReadyForDisplay else { return }
                 if self.session.didBecomeReady(id) {
-                    if self.recording != nil { self.timeout?.cancel(); self.timeout = nil }
+                    if self.recording != nil || self.albumVideo != nil { self.timeout?.cancel(); self.timeout = nil }
                     self.channel.invokeMethod("ready", arguments: nil)
                 }
             }
@@ -237,7 +259,7 @@ final class InlineMotionPlatformView: NSObject, FlutterPlatformView, PHLivePhoto
                   container.window != nil, UIApplication.shared.applicationState == .active else { return }
             started = true
             let duration = player.currentItem.map { CMTimeGetSeconds($0.duration) } ?? 0
-            if recording == nil {
+            if recording == nil && albumVideo == nil {
                 scheduleTimeout(seconds: duration.isFinite ? max(30, duration + 10) : 30, id: id, message: "视频播放超时。")
             }
             session.didAdvance(id, seconds: CMTimeGetSeconds(player.currentTime()))
@@ -318,6 +340,7 @@ final class InlineMotionPlatformView: NSObject, FlutterPlatformView, PHLivePhoto
         started = false
         snapshot = nil
         recording = nil
+        albumVideo?.dispose(); albumVideo = nil
         session.stop()
         pendingError = nil
     }
