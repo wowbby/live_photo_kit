@@ -439,19 +439,17 @@ class MediaBridge {
       );
       // Permission was checked just above. Mount directly in the host's navigator
       // so that the embedded page can start rendering during its native transition.
-      final assets = options.embeddedInHostRoute
-          ? await Navigator.of(context).push(embeddedAlbumRoute(AssetPicker<
+      final album = options.embeddedInHostRoute
+          ? Navigator.of(context).push(embeddedAlbumRoute(AssetPicker<
                   AssetEntity, AssetPathEntity, EditableAssetPickerDelegate>(
               builder: delegate, permissionRequestOption: permissionRequest)))
-          : await AssetPicker.pickAssetsWithDelegate<
-              AssetEntity,
-              AssetPathEntity,
-              DefaultAssetPickerProvider,
-              EditableAssetPickerDelegate>(
+          : AssetPicker.pickAssetsWithDelegate<AssetEntity, AssetPathEntity,
+              DefaultAssetPickerProvider, EditableAssetPickerDelegate>(
               context,
               delegate: delegate,
               permissionRequestOption: permissionRequest,
             );
+      final assets = await album;
       if (assets == null) return null;
       return _checkedSelection(
           delegate.confirmedSelection ?? assets.map(delegate.assetFor),
