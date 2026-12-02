@@ -727,6 +727,8 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   @override
   Widget build(BuildContext context) {
     final selected = _assets[_index];
+    final selectedIndex =
+        _selected.indexWhere((item) => item.id == selected.id);
     final busy = _navigating;
     final reviewingRecording = selected.id == widget.recordedVideoId;
     final singleRecording = reviewingRecording && _assets.length == 1;
@@ -762,20 +764,23 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                         fontFeatures: [FontFeature.tabularFigures()])),
             actions: [
               if (_allowsSelection && !singleRecording)
-                IconButton(
-                  key: const Key('preview-selection-toggle'),
-                  tooltip: _selection.containsKey(selected.id)
-                      ? (selected.isKnownVideo ? '取消选择视频' : '取消选择这张照片')
-                      : (selected.isKnownVideo ? '选择视频' : '选择这张照片'),
-                  isSelected: _selection.containsKey(selected.id),
-                  onPressed:
-                      busy || _selectionCheck != null ? null : _toggleSelection,
-                  icon: const SelectionDot(),
-                  selectedIcon: SelectionDot(
-                      order: _selected
-                              .indexWhere((item) => item.id == selected.id) +
-                          1),
-                ),
+                MergeSemantics(
+                    child: Semantics(
+                  value:
+                      selectedIndex < 0 ? null : '已选第 ${selectedIndex + 1} 项',
+                  child: IconButton(
+                    key: const Key('preview-selection-toggle'),
+                    tooltip: selectedIndex >= 0
+                        ? (selected.isKnownVideo ? '取消选择视频' : '取消选择这张照片')
+                        : (selected.isKnownVideo ? '选择视频' : '选择这张照片'),
+                    isSelected: selectedIndex >= 0,
+                    onPressed: busy || _selectionCheck != null
+                        ? null
+                        : _toggleSelection,
+                    icon: const MediaGridCheck(checked: false),
+                    selectedIcon: const MediaGridCheck(checked: true),
+                  ),
+                )),
               const SizedBox(width: 8),
             ],
           ),

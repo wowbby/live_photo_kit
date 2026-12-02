@@ -12,7 +12,7 @@ Future<String?> selectVideoReference(BuildContext context,
     {required Future<String?> Function(String id) validate,
     bool embeddedInHostRoute = false,
     AssetPickerDelegate? delegate}) async {
-  final album = delegate ?? _VideoAlbumDelegate(embeddedInHostRoute);
+  final album = delegate ?? VideoAlbumDelegate(embeddedInHostRoute);
   final assets = await album.pickAssets(context,
       pageRouteBuilder: embeddedInHostRoute ? embeddedAlbumRoute : null,
       useRootNavigator: false,
@@ -42,9 +42,11 @@ Future<String?> selectVideoReference(BuildContext context,
   return assets == null || assets.isEmpty ? null : assets.single.id;
 }
 
-class _VideoAlbumDelegate extends AssetPickerDelegate {
-  const _VideoAlbumDelegate(this.embedded);
+/// Shared single-video gallery; Android keeps the picker package's video player.
+class VideoAlbumDelegate extends AssetPickerDelegate {
+  const VideoAlbumDelegate(this.embedded, {this.usePlatformPlayer = false});
   final bool embedded;
+  final bool usePlatformPlayer;
 
   @override
   Future<List<AssetEntity>?> pickAssets(BuildContext context,
@@ -66,14 +68,18 @@ class _VideoAlbumDelegate extends AssetPickerDelegate {
           filterOptions: pickerConfig.filterOptions),
       initialPermission: permission,
       embedded: embedded,
+      usePlatformPlayer: usePlatformPlayer,
+      locale: usePlatformPlayer ? Localizations.maybeLocaleOf(context) : null,
+      shouldAutoplayPreview: pickerConfig.shouldAutoplayPreview,
       selectPredicate: pickerConfig.selectPredicate,
       pickerTheme: pickerConfig.pickerTheme,
     );
     final picker = AssetPicker<AssetEntity, AssetPathEntity, _VideoGrid>(
-        builder: grid, permissionRequestOption: options);
+        key: key, builder: grid, permissionRequestOption: options);
     return Navigator.of(context, rootNavigator: useRootNavigator).push(
       pageRouteBuilder?.call(picker) ??
-          AssetPickerPageRoute<List<AssetEntity>>(builder: (_) => picker),
+          AssetPickerPageRoute<List<AssetEntity>>(
+              builder: (_) => picker, settings: pageRouteSettings),
     );
   }
 
@@ -84,6 +90,9 @@ class _VideoAlbumDelegate extends AssetPickerDelegate {
     try {
       return await super.permissionCheck(requestOption: requestOption);
     } on StateError {
+      if (usePlatformPlayer) {
+        rethrow; // Android supplies its video permission message.
+      }
       throw const PhotoKitException(
           PhotoKitErrorCode.permissionDenied, '未获得照片访问权限。');
     }
@@ -96,13 +105,54 @@ class _VideoGrid
   _VideoGrid(
       {required super.provider,
       required this.embedded,
+      required this.usePlatformPlayer,
+      required super.locale,
+      required super.shouldAutoplayPreview,
       required super.initialPermission,
       required super.selectPredicate,
       required super.pickerTheme});
 
   final bool embedded;
+  final bool usePlatformPlayer;
   @override
-  bool get embeddedAlbum => embedded;
+  bool get embeddedAlbum => embedded && !usePlatformPlayer;
+
+  @override
+  Widget selectIndicator(BuildContext context, int index, AssetEntity asset) {
+    final width =
+        (MediaQuery.sizeOf(context).width - (gridCount - 1) * itemSpacing) /
+            gridCount;
+    return PositionedDirectional(
+        top: 0,
+        end: 0,
+        child: AnimatedBuilder(
+            animation: provider,
+            builder: (context, _) {
+              final selected = provider.selectedAssets.contains(asset);
+              return MediaSelectionCorner(
+                  key: ValueKey('video-select-${asset.id}'),
+                  label:
+                      '${semanticsTextDelegate.select} ${semanticsTextDelegate.sTypeVideoLabel}',
+                  order: selected ? 1 : null,
+                  targetSize: (width * .65).clamp(0.0, 48.0),
+                  onTap: () => selectAsset(context, asset, index, selected));
+            }));
+  }
+
+  @override
+  Widget selectedBackdrop(BuildContext context, int index, AssetEntity asset) =>
+      Positioned.fill(
+          child: GestureDetector(
+              key: ValueKey('video-preview-${asset.id}'),
+              excludeFromSemantics: true,
+              behavior: HitTestBehavior.opaque,
+              onTap: () => viewAsset(context, index, asset),
+              child: AnimatedBuilder(
+                  animation: provider,
+                  builder: (_, __) => MediaSelectionBackdrop(
+                      order: provider.selectedAssets.contains(asset)
+                          ? 1
+                          : null))));
 
   @override
   Future<void> viewAsset(
@@ -117,6 +167,8 @@ class _VideoGrid
     if (position < 0) return;
     final reverse = effectiveShouldRevertGrid(context);
     final viewer = _VideoViewer(
+      usePlatformPlayer: usePlatformPlayer,
+      shouldAutoplayPreview: shouldAutoplayPreview,
       currentIndex: reverse ? list.length - 1 - position : position,
       previewAssets: list,
       themeData: theme,
@@ -135,14 +187,22 @@ class _VideoGrid
           AssetPickerViewerProvider<AssetEntity>,
           _VideoViewer>(builder: viewer),
     ));
-    if (context.mounted && result != null) Navigator.of(context).pop(result);
+    if (context.mounted && result != null) {
+      if (usePlatformPlayer) {
+        await Navigator.of(context).maybePop(result);
+      } else {
+        Navigator.of(context).pop(result);
+      }
+    }
   }
 }
 
 class _VideoViewer extends DefaultAssetPickerViewerBuilderDelegate<
     AssetPickerViewerProvider<AssetEntity>, DefaultAssetPickerProvider> {
   _VideoViewer(
-      {required super.currentIndex,
+      {required this.usePlatformPlayer,
+      required super.currentIndex,
+      required super.shouldAutoplayPreview,
       required super.previewAssets,
       required super.themeData,
       required super.provider,
@@ -152,8 +212,46 @@ class _VideoViewer extends DefaultAssetPickerViewerBuilderDelegate<
       required super.shouldReversePreview})
       : super(maxAssets: 1);
 
+  final bool usePlatformPlayer;
+
+  @override
+  Widget selectButton(BuildContext context) => StreamBuilder<int>(
+      initialData: currentIndex,
+      stream: pageStreamController.stream,
+      builder: (context, snapshot) {
+        final index = snapshot.requireData;
+        final asset = previewAssets[
+            shouldReversePreview ? previewAssets.length - index - 1 : index];
+        return AnimatedBuilder(
+            animation: provider!,
+            builder: (context, _) {
+              final selected =
+                  provider!.currentlySelectedAssets.contains(asset);
+              if (!selected && selectedMaximumAssets) {
+                return const SizedBox.shrink();
+              }
+              void toggle() => onChangingSelected(context, asset, selected);
+              return Semantics(
+                  button: true,
+                  checked: selected,
+                  label: semanticsTextDelegate.select,
+                  onTap: toggle,
+                  excludeSemantics: true,
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    IconButton(
+                        key: ValueKey('video-preview-select-${asset.id}'),
+                        onPressed: toggle,
+                        icon: MediaGridCheck(checked: selected)),
+                    if (usePlatformPlayer)
+                      Text(textDelegate.select,
+                          style: const TextStyle(fontSize: 17, height: 1.2)),
+                  ]));
+            });
+      });
+
   @override
   Widget assetPageBuilder(BuildContext context, int index) {
+    if (usePlatformPlayer) return super.assetPageBuilder(context, index);
     final asset = previewAssets[
         shouldReversePreview ? previewAssets.length - index - 1 : index];
     return StreamBuilder<int>(

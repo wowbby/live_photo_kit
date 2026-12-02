@@ -71,41 +71,43 @@ class CapturedPhotoStrip extends StatelessWidget {
                         const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
                     children: [
                       if (showCamera) _cameraButton(),
-                      for (final photo in captures)
-                        Padding(
-                            padding: const EdgeInsetsDirectional.only(start: 8),
-                            child: SizedBox.square(
-                                dimension: _thumbnailSize,
-                                child: ClipRRect(
-                                    borderRadius: BorderRadius.circular(8),
-                                    child:
-                                        Stack(fit: StackFit.expand, children: [
-                                      Semantics(
-                                          label: photo.isKnownVideo
-                                              ? '预览录制视频'
-                                              : '预览拍摄照片',
-                                          button: true,
-                                          child: GestureDetector(
-                                              onTap: () => onPreview(photo),
-                                              child: PhotoThumbnail(
-                                                  selected: photo))),
-                                      PositionedDirectional(
-                                          top: 0,
-                                          end: 0,
-                                          child: MediaSelectionCorner(
-                                              key: ValueKey(
-                                                  'capture-select-${photo.id}'),
-                                              label:
-                                                  '${selectedIds.contains(photo.id) ? '取消选择' : '选择'}${photo.isKnownVideo ? '录制视频' : '拍摄照片'}',
-                                              order: selectedIds
-                                                      .contains(photo.id)
-                                                  ? selectedIds
-                                                          .toList()
-                                                          .indexOf(photo.id) +
-                                                      1
-                                                  : null,
-                                              onTap: () => onToggle(photo))),
-                                    ])))),
+                      for (final photo in captures) _captureTile(photo),
                     ])),
       );
+
+  Widget _captureTile(SelectedAsset photo) {
+    final index = selectedIds.toList().indexOf(photo.id);
+    final order = index < 0 ? null : index + 1;
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(start: 8),
+      child: SizedBox.square(
+        dimension: _thumbnailSize,
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(8),
+          child: Stack(fit: StackFit.expand, children: [
+            Semantics(
+              label: photo.isKnownVideo ? '预览录制视频' : '预览拍摄照片',
+              button: true,
+              child: GestureDetector(
+                onTap: () => onPreview(photo),
+                child: PhotoThumbnail(selected: photo),
+              ),
+            ),
+            MediaSelectionBackdrop(order: order),
+            PositionedDirectional(
+              top: 0,
+              end: 0,
+              child: MediaSelectionCorner(
+                key: ValueKey('capture-select-${photo.id}'),
+                label:
+                    '${order != null ? '取消选择' : '选择'}${photo.isKnownVideo ? '录制视频' : '拍摄照片'}',
+                order: order,
+                onTap: () => onToggle(photo),
+              ),
+            ),
+          ]),
+        ),
+      ),
+    );
+  }
 }

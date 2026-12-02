@@ -670,6 +670,10 @@ class EditableAssetPickerDelegate
           ? const SizedBox.shrink()
           : IgnorePointer(child: super.itemBannedIndicator(context, asset));
 
+  int? _orderOf(AssetEntity asset) => provider.selectedAssets.contains(asset)
+      ? _selection.indexWhere((item) => item.id == asset.id) + 1
+      : null;
+
   @override
   Widget selectIndicator(BuildContext context, int index, AssetEntity asset) {
     // A rounded inner corner leaves the centre free for preview while the
@@ -684,16 +688,14 @@ class EditableAssetPickerDelegate
       child: AnimatedBuilder(
         animation: Listenable.merge([provider, _revision]),
         builder: (context, _) {
-          final selected = provider.selectedAssets.contains(asset);
+          final order = _orderOf(asset);
           return MediaSelectionCorner(
             key: ValueKey('album-select-${asset.id}'),
             label:
-                '${selected ? '取消选择' : '选择'}${asset.type == AssetType.video ? '视频' : '照片'}',
-            order: selected
-                ? _selection.indexWhere((item) => item.id == asset.id) + 1
-                : null,
+                '${order != null ? '取消选择' : '选择'}${asset.type == AssetType.video ? '视频' : '照片'}',
+            order: order,
             targetSize: targetSize,
-            onTap: () => selectAsset(context, asset, index, selected),
+            onTap: () => selectAsset(context, asset, index, order != null),
           );
         },
       ),
@@ -708,17 +710,9 @@ class EditableAssetPickerDelegate
           behavior: HitTestBehavior.opaque,
           onTap: () => viewAsset(context, index, asset),
           child: AnimatedBuilder(
-            animation: provider,
-            builder: (context, _) {
-              final selected = provider.selectedAssets.contains(asset);
-              return DecoratedBox(
-                  decoration: BoxDecoration(
-                color: selected ? Colors.black26 : Colors.transparent,
-                border: selected
-                    ? Border.all(color: MediaStyle.accent, width: 2)
-                    : null,
-              ));
-            },
+            animation: Listenable.merge([provider, _revision]),
+            builder: (context, _) =>
+                MediaSelectionBackdrop(order: _orderOf(asset)),
           ),
         ),
       );

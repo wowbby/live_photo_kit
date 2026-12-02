@@ -12,6 +12,7 @@ import 'package:live_photo_kit/src/media/media_asset.dart';
 import 'package:live_photo_kit/src/media/media_bridge.dart';
 import 'package:live_photo_kit/src/media/photo_edit.dart';
 import 'package:live_photo_kit/src/media/photo_submission.dart';
+import 'package:live_photo_kit/src/ui/media_style.dart';
 import 'package:live_photo_kit/src/ui/photo_preview_screen.dart';
 
 class ReviewBridge extends MediaBridge {
@@ -186,7 +187,15 @@ void main() {
       await settle(tester);
       expect(find.text('2 / 2'), findsOneWidget);
       expect(find.byKey(const Key('preview-edit')), findsOneWidget);
-      await tester.tap(find.byKey(const Key('preview-selection-toggle')));
+      final toggle = find.byKey(const Key('preview-selection-toggle'));
+      final check =
+          find.descendant(of: toggle, matching: find.byType(MediaGridCheck));
+      expect(tester.widget<MediaGridCheck>(check).checked, isTrue);
+      expect(tester.getSemantics(toggle).value, '已选第 2 项');
+      await tester.tap(toggle);
+      await settle(tester);
+      expect(tester.widget<MediaGridCheck>(check).checked, isFalse);
+      expect(tester.getSemantics(toggle).value, isEmpty);
       await tester.tap(find.byKey(const Key('preview-selection-done')));
       await settle(tester);
       final updated = await pending;

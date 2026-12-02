@@ -249,6 +249,65 @@ class MediaConfirmLabel extends StatelessWidget {
   }
 }
 
+/// The order is already announced by [MediaSelectionCorner]. Keep this layer
+/// decorative so a tap in the middle still opens the asset preview.
+class MediaSelectionBackdrop extends StatelessWidget {
+  static const selectedShade = Color(0x80000000);
+  const MediaSelectionBackdrop({super.key, required this.order});
+  final int? order;
+
+  @override
+  Widget build(BuildContext context) {
+    if (order == null) return const SizedBox.expand();
+    return IgnorePointer(
+      child: ExcludeSemantics(
+        child: ColoredBox(
+          color: selectedShade,
+          child: Align(
+            alignment: AlignmentDirectional.topStart,
+            child: Padding(
+              padding: const EdgeInsetsDirectional.only(start: 8, top: 8),
+              child: Text('$order',
+                  maxLines: 1,
+                  style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 14,
+                      fontWeight: FontWeight.w500,
+                      height: 1.2)),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Grid check mark. The order number lives independently on the other corner.
+class MediaGridCheck extends StatelessWidget {
+  static const selectedColor = Color(0xff02c160);
+  static const _emptyRing = Color(0xe6ffffff);
+  static const _emptyFill = Color(0x1a000000);
+  const MediaGridCheck({super.key, required this.checked});
+  final bool checked;
+
+  @override
+  Widget build(BuildContext context) => ExcludeSemantics(
+        child: Container(
+          width: 24,
+          height: 24,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: checked ? selectedColor : _emptyFill,
+            border: checked ? null : Border.all(color: _emptyRing, width: 1.5),
+          ),
+          child: checked
+              ? const Icon(Icons.check, color: Colors.white, size: 16)
+              : null,
+        ),
+      );
+}
+
 /// A rounded inward edge keeps the middle of the thumbnail available for preview.
 class MediaSelectionCorner extends StatelessWidget {
   const MediaSelectionCorner(
@@ -286,39 +345,10 @@ class MediaSelectionCorner extends StatelessWidget {
                       child: Align(
                           alignment: AlignmentDirectional.topEnd,
                           child: Padding(
-                              padding: const EdgeInsets.all(5),
-                              child: SelectionDot(order: order)))))),
-        ),
-      );
-}
-
-class SelectionDot extends StatelessWidget {
-  const SelectionDot({super.key, this.order, this.size = 24});
-  final int? order;
-  final double size;
-
-  @override
-  Widget build(BuildContext context) => ExcludeSemantics(
-        child: Container(
-          width: size,
-          height: size,
-          alignment: Alignment.center,
-          decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              color: order == null ? Colors.black38 : MediaStyle.accent,
-              border: Border.all(
-                  color: order == null ? Colors.white : MediaStyle.accent,
-                  width: 1.5)),
-          child: order == null
-              ? null
-              : FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text('$order',
-                      style: const TextStyle(
-                          fontSize: 13,
-                          height: 1.15,
-                          fontWeight: FontWeight.w700,
-                          color: MediaStyle.onAccent))),
+                              padding: const EdgeInsetsDirectional.only(
+                                  top: 8, end: 8),
+                              child:
+                                  MediaGridCheck(checked: order != null)))))),
         ),
       );
 }

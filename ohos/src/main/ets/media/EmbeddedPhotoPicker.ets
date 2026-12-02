@@ -133,8 +133,8 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     this.options.preselectedUris = uris.slice();
     this.options.isRepeatSelectSupported = false;
     this.options.isPhotoTakingSupported = false;
-    this.options.checkBoxColor = '#FF68E1BA';
-    this.options.checkboxTextColor = '#FF09251C';
+    this.options.checkBoxColor = '#FF02C160';
+    this.options.checkboxTextColor = '#FFFFFFFF';
     this.options.photoBrowserBackgroundColorMode = PickerColorMode.DARK;
     // Older pickers choose their own foreground; keep their matching background.
     if (deviceInfo.sdkApiVersion >= 20) {

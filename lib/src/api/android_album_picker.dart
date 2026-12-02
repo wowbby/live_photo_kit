@@ -7,20 +7,23 @@ import '../ui/media_style.dart';
 import '../ui/album_route.dart';
 import '../ui/photo_editor_screen.dart';
 import 'photo_picker.dart' show PhotoKitErrorCode, PhotoKitException;
+import 'video_asset_picker.dart' show VideoAlbumDelegate;
 
 /// Select a MediaStore identifier without exporting a cover or copying a movie.
 Future<String?> pickAndroidVideoAssetId(BuildContext context,
     {int? maxBytes,
     bool embeddedInHostRoute = false,
     required Future<String?> Function(String id) validate,
-    AssetPickerDelegate delegate = const AssetPickerDelegate()}) async {
+    AssetPickerDelegate? delegate}) async {
   const permission = PermissionRequestOption(
       androidPermission:
           AndroidPermission(type: RequestType.video, mediaLocation: false));
   // MediaStore.MediaColumns.SIZE and DATE_MODIFIED are SQLite column names.
   List<AssetEntity>? assets;
   try {
-    assets = await delegate.pickAssets(context,
+    final picker = delegate ??
+        VideoAlbumDelegate(embeddedInHostRoute, usePlatformPlayer: true);
+    assets = await picker.pickAssets(context,
         useRootNavigator: false,
         pageRouteBuilder: embeddedInHostRoute ? embeddedAlbumRoute : null,
         permissionRequestOption: permission,
