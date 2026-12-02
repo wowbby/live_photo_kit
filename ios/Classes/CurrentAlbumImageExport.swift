@@ -41,39 +41,77 @@ final class CurrentAlbumImageExport {
         return updated as Data
     }
 
+    private enum SourceError: Error { case unavailable }
+
+    private static func imageAsset(id: String) throws -> PHAsset {
+        guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject,
+              asset.mediaType == .image else { throw SourceError.unavailable }
+        return asset
+    }
+
+    // Use the full timestamp precision Photos supplies so rapid, same-size edits are distinct.
+    // A missing modification date cannot establish that the library still has the same pixels.
+    static func sourceVersion(modificationDate: Date?, width: Int, height: Int) -> String? {
+        guard let date = modificationDate else { return nil }
+        return "\(date.timeIntervalSinceReferenceDate.bitPattern)-\(width)x\(height)"
+    }
+
+    private static func sourceVersion(_ asset: PHAsset) -> String? {
+        sourceVersion(modificationDate: asset.modificationDate, width: asset.pixelWidth, height: asset.pixelHeight)
+    }
+
+    /// A missing/unreadable asset throws; a readable asset with no comparison token returns nil.
+    static func currentVersion(id: String) throws -> String? {
+        sourceVersion(try imageAsset(id: id))
+    }
+
     func read(id: String, directory: String, completion: @escaping ([String: Any]?) -> Void) {
         queue.async {
-            guard !self.disposed, let folder = Self.draft(directory),
-                  let asset = PHAsset.fetchAssets(withLocalIdentifiers: [id], options: nil).firstObject,
-                  asset.mediaType == .image else { DispatchQueue.main.async { completion(nil) }; return }
-            let token = UUID()
-            let manager = PHImageManager.default()
-            self.reads[token] = manager.requestImageDataAndOrientation(for: asset, options: Self.options()) { data, identifier, orientation, info in
-                self.queue.async {
-                    guard self.reads[token] != nil else { return }
-                    if info?[PHImageResultIsDegradedKey] as? Bool == true { return }
-                    self.reads.removeValue(forKey: token)
-                    var value: [String: Any]?
-                    if info?[PHImageCancelledKey] as? Bool != true, info?[PHImageErrorKey] == nil,
-                       let source = data, let data = Self.orientedData(source, orientation: orientation), let identifier = identifier,
-                       let type = UTType(identifier), type.conforms(to: .image),
-                       let ext = type.preferredFilenameExtension, let mime = type.preferredMIMEType,
-                       Self.draft(directory) == folder {
-                        let path = folder.appendingPathComponent(token.uuidString).appendingPathExtension(ext)
-                        do {
-                            try data.write(to: path, options: .withoutOverwriting)
-                            value = ["path": path.path, "name": path.lastPathComponent, "mimeType": mime, "bytes": data.count]
-                        } catch { value = nil }
+            guard let folder = Self.draft(directory) else { DispatchQueue.main.async { completion(nil) }; return }
+            self.read(id: id, folder: folder, retryIfChanged: true, completion: completion)
+        }
+    }
+
+    private func read(id: String, folder: URL, retryIfChanged: Bool, completion: @escaping ([String: Any]?) -> Void) {
+        guard !disposed, let asset = try? Self.imageAsset(id: id) else { DispatchQueue.main.async { completion(nil) }; return }
+        let version = Self.sourceVersion(asset)
+        let token = UUID()
+        let manager = PHImageManager.default()
+        reads[token] = manager.requestImageDataAndOrientation(for: asset, options: Self.options()) { data, identifier, orientation, info in
+            self.queue.async {
+                guard self.reads[token] != nil else { return }
+                if info?[PHImageResultIsDegradedKey] as? Bool == true { return }
+                self.reads.removeValue(forKey: token)
+                guard info?[PHImageCancelledKey] as? Bool != true, info?[PHImageErrorKey] == nil,
+                      let source = data, let data = Self.orientedData(source, orientation: orientation), let identifier = identifier,
+                      let type = UTType(identifier), type.conforms(to: .image),
+                      let ext = type.preferredFilenameExtension, let mime = type.preferredMIMEType,
+                      Self.draft(folder.path) == folder else { DispatchQueue.main.async { completion(nil) }; return }
+                let path = folder.appendingPathComponent(token.uuidString).appendingPathExtension(ext)
+                do {
+                    try data.write(to: path, options: .withoutOverwriting)
+                    // Changes can land while downloading from iCloud or encoding orientation.
+                    // Check after writing and never publish stale bytes under a newer token.
+                    guard try Self.currentVersion(id: id) == version else {
+                        try? FileManager.default.removeItem(at: path)
+                        if retryIfChanged {
+                            self.read(id: id, folder: folder, retryIfChanged: false, completion: completion)
+                        } else { DispatchQueue.main.async { completion(nil) } }
+                        return
                     }
-                    let result = value
-                    DispatchQueue.main.async { completion(result) }
+                    let value: [String: Any] = ["path": path.path, "name": path.lastPathComponent,
+                                                "mimeType": mime, "bytes": data.count, "sourceVersion": version as Any? ?? NSNull()]
+                    DispatchQueue.main.async { completion(value) }
+                } catch {
+                    try? FileManager.default.removeItem(at: path)
+                    DispatchQueue.main.async { completion(nil) }
                 }
             }
-            self.queue.asyncAfter(deadline: .now() + 120) {
-                guard let request = self.reads.removeValue(forKey: token) else { return }
-                manager.cancelImageRequest(request)
-                DispatchQueue.main.async { completion(nil) }
-            }
+        }
+        queue.asyncAfter(deadline: .now() + 120) {
+            guard let request = self.reads.removeValue(forKey: token) else { return }
+            manager.cancelImageRequest(request)
+            DispatchQueue.main.async { completion(nil) }
         }
     }
 

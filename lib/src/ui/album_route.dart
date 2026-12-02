@@ -7,5 +7,3 @@ AssetPickerPageRoute<List<AssetEntity>> embeddedAlbumRoute(Widget picker) =>
       builder: (_) => picker,
       transitionDuration: Duration.zero,
     );
-
-const embeddedAlbumGridSwitchDuration = Duration(milliseconds: 80);

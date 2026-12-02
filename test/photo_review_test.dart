@@ -12,6 +12,7 @@ import 'package:live_photo_kit/src/media/media_asset.dart';
 import 'package:live_photo_kit/src/media/media_bridge.dart';
 import 'package:live_photo_kit/src/media/photo_edit.dart';
 import 'package:live_photo_kit/src/media/photo_submission.dart';
+import 'package:live_photo_kit/src/ui/photo_preview_screen.dart';
 
 class ReviewBridge extends MediaBridge {
   ReviewBridge(this.root, this.media);
@@ -224,6 +225,95 @@ void main() {
       await returned.dispose();
       await original.dispose();
     });
+  });
+
+  testWidgets('embedded preview keeps the action bar stable on a fast return',
+      (tester) async {
+    await mount(tester);
+    final ready = Completer<void>();
+    final visit = bridge.withEditDirectory(
+        root,
+        () => Navigator.of(context).push<List<SelectedAsset>>(MaterialPageRoute(
+              builder: (page) => PhotoPreviewScreen(
+                bridge: bridge,
+                assets: const [SelectedAsset(id: 'a', name: 'Photo')],
+                onComplete: (_) => ready.future,
+                onConfirmed: (selection) => Navigator.pop(page, selection),
+              ),
+            )),
+        options: const PhotoPickerOptions(embeddedInHostRoute: true));
+    await tester.pumpAndSettle();
+    final done = find.byKey(const Key('preview-selection-done'));
+    final initialBounds = tester.getRect(done);
+    await tester.tap(done);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(find.textContaining('正在准备'), findsNothing);
+    expect(find.text('取消准备'), findsNothing);
+    expect(tester.getRect(done), initialBounds);
+    ready.complete();
+    await tester.pumpAndSettle();
+    expect((await visit)!.single.id, 'a');
+  });
+
+  testWidgets(
+      'embedded preview retries cloud cancellation and an error in place',
+      (tester) async {
+    await mount(tester);
+    final cloud = Completer<void>();
+    var calls = 0;
+    final visit = bridge.withEditDirectory(
+        root,
+        () => Navigator.of(context).push<List<SelectedAsset>>(MaterialPageRoute(
+              builder: (page) => PhotoPreviewScreen(
+                bridge: bridge,
+                assets: const [SelectedAsset(id: 'a', name: 'Photo')],
+                onComplete: (_) async {
+                  calls++;
+                  bridge.preparation.begin(1);
+                  try {
+                    if (calls == 1) {
+                      await bridge.preparation.waitForRead(cloud.future);
+                    }
+                    if (calls == 2) throw StateError('failed to read photo');
+                  } finally {
+                    bridge.preparation.finish();
+                  }
+                },
+                onConfirmed: (selection) => Navigator.pop(page, selection),
+              ),
+            )),
+        options: const PhotoPickerOptions(embeddedInHostRoute: true));
+    await tester.pumpAndSettle();
+    final done = find.byKey(const Key('preview-selection-done'));
+    final bounds = tester.getRect(done);
+    final spinner = find.byKey(const Key('picker-confirm-spinner'));
+    final cancel = find.byKey(const Key('picker-cancel-confirmation'));
+    await tester.tap(done);
+    await tester.tap(done);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 399));
+    expect(spinner, findsNothing);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(calls, 1);
+    expect(spinner, findsOneWidget);
+    expect(tester.getSize(spinner), const Size.square(16));
+    expect(tester.getRect(done), bounds);
+    expect(tester.getRect(cancel).center.dy, closeTo(bounds.center.dy, 1));
+    expect(find.textContaining('正在准备'), findsNothing);
+    expect(find.text('取消准备'), findsNothing);
+    await tester.tap(cancel);
+    await tester.pumpAndSettle();
+    expect(spinner, findsNothing);
+    expect(tester.getRect(done), bounds);
+    await tester.tap(done);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('failed to read photo'), findsOneWidget);
+    cloud.complete();
+    await tester.tap(done);
+    await tester.pumpAndSettle();
+    expect((await visit)!.single.id, 'a');
+    expect(calls, 3);
   });
 
   testWidgets('cancel preparation keeps the selection available to retry',

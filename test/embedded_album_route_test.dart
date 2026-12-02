@@ -65,11 +65,8 @@ void main() {
         final picker = tester.widget<AssetPicker>(
             find.byWidgetPredicate((widget) => widget is AssetPicker));
         final delegate = picker.builder as DefaultAssetPickerBuilderDelegate;
-        expect(
-            delegate.switchingPathDuration,
-            embedded
-                ? const Duration(milliseconds: 80)
-                : const Duration(milliseconds: 300));
+        expect(delegate.switchingPathDuration,
+            embedded ? Duration.zero : const Duration(milliseconds: 300));
         if (embedded) {
           expect(permissions, 1);
           expect(reads, greaterThan(0));

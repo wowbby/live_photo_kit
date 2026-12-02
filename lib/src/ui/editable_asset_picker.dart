@@ -10,7 +10,7 @@ import '../media/media_asset.dart';
 import '../media/media_bridge.dart';
 import '../api/photo_picker_options.dart';
 import 'photo_preview_screen.dart';
-import 'album_route.dart';
+import 'first_album_grid.dart';
 import 'photo_thumbnail.dart';
 import 'captured_photo_strip.dart';
 import 'capture_photo_review.dart';
@@ -21,7 +21,7 @@ import 'media_style.dart';
 /// Keeps edits local to this picker visit. Only the final result leaves it.
 class EditableAssetPickerDelegate
     extends DefaultAssetPickerBuilderDelegate<DefaultAssetPickerProvider>
-    with WidgetsBindingObserver {
+    with WidgetsBindingObserver, EmbeddedAlbumGridPresentation {
   EditableAssetPickerDelegate({
     required super.provider,
     required super.initialPermission,
@@ -84,16 +84,27 @@ class EditableAssetPickerDelegate
   bool _disposed = false;
   bool _closing = false;
   List<String> _preloadIds = const [];
+  bool _currentPreloadsPaused = false;
 
   void _updatePreloads() {
     if (_disposed) return;
-    final ids =
-        _foreground && !_closing && !_viewing && !_capturing && !_completing
-            ? provider.selectedAssets
-                .where((entity) => !assetFor(entity).displaysStatic)
-                .map((entity) => entity.id)
-                .toList()
-            : <String>[];
+    final active = _foreground && !_closing && !_capturing && !_completing;
+    final selected = provider.selectedAssets
+        .where((entity) => !assetFor(entity).displaysStatic)
+        .map((entity) => entity.id);
+    if (bridge.preloadsCurrentAlbumImages) {
+      // The preview updates this same provider. A confirmation or background
+      // transition pauses new work without discarding selected snapshots.
+      final ids = selected.toList();
+      if (_currentPreloadsPaused == !active && listEquals(ids, _preloadIds)) {
+        return;
+      }
+      _preloadIds = ids;
+      _currentPreloadsPaused = !active;
+      bridge.preloadCurrentAlbumImages(ids, paused: !active);
+      return;
+    }
+    final ids = active && !_viewing ? selected.toList() : <String>[];
     if (listEquals(ids, _preloadIds)) return;
     _preloadIds = ids;
     bridge.preloadSelection(ids);
@@ -177,7 +188,12 @@ class EditableAssetPickerDelegate
   Future<void> _openPhotos(
       BuildContext context, List<SelectedAsset> candidates, int initialIndex,
       {bool editOnEntry = false, bool browseAlbum = false}) async {
-    if (_disposed || _closing || _viewing || _capturing || initialIndex < 0) {
+    if (_disposed ||
+        _closing ||
+        _viewing ||
+        _capturing ||
+        _completing ||
+        initialIndex < 0) {
       return;
     }
     final albumRoute = ModalRoute.of(context)!;
@@ -186,7 +202,9 @@ class EditableAssetPickerDelegate
     _updatePreloads();
     // Start the current read in the tap handler, overlapping route construction.
     // The preview joins the same future; this observer only consumes early errors.
-    final initialInspection = bridge.inspect(candidates[initialIndex].id);
+    final current = candidates[initialIndex];
+    final initialInspection = bridge.inspect(current.id,
+        refresh: bridge.preloadsCurrentAlbumImages && current.capture == null);
     initialInspection.ignore();
     _revision.value++;
     try {
@@ -295,41 +313,43 @@ class EditableAssetPickerDelegate
         },
         child: Stack(children: [
           AbsorbPointer(
-              absorbing: _completing || _capturing || _checkingVideo,
+              absorbing: (_completing && !embeddedAlbum) ||
+                  _capturing ||
+                  _checkingVideo,
               child: super.build(context)),
           if (_checkingVideo)
             const Align(
                 alignment: Alignment.topCenter,
                 child: LinearProgressIndicator()),
-          if (_completing || _capturing)
-            Positioned.fill(
-                child: ColoredBox(
-              color: Colors.black54,
-              child: Center(
-                  child: _capturing && !bridge.preparation.isActive
-                      ? const CircularProgressIndicator(
-                          color: MediaStyle.accent)
-                      : AnimatedBuilder(
-                          animation: bridge.preparation,
-                          builder: (context, _) =>
-                              Column(mainAxisSize: MainAxisSize.min, children: [
-                                const CircularProgressIndicator(
-                                    color: MediaStyle.accent),
-                                Text(
-                                    bridge.preparation.isActive
-                                        ? bridge.preparation.label
-                                        : '正在准备…',
-                                    style:
-                                        const TextStyle(color: Colors.white)),
-                                if (bridge.preparation.isActive)
-                                  TextButton(
-                                      onPressed: bridge.preparation.isCancelled
-                                          ? null
-                                          : bridge.preparation.cancel,
-                                      child: const Text('取消准备')),
-                              ]))),
-            )),
+          if (_capturing || (_completing && !embeddedAlbum))
+            Positioned.fill(child: _preparationOverlay()),
         ]),
+      ),
+    );
+  }
+
+  Widget _preparationOverlay() {
+    final progress = bridge.preparation;
+    return Theme(
+      data: MediaStyle.theme,
+      child: Material(
+        color: Colors.black54,
+        child: Center(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            const CircularProgressIndicator(color: MediaStyle.accent),
+            if (!_capturing || progress.isActive) ...[
+              const SizedBox(height: 12),
+              Semantics(
+                liveRegion: true,
+                child: Text(progress.isActive ? progress.label : '正在准备…'),
+              ),
+              if (progress.isActive)
+                TextButton(
+                    onPressed: progress.isCancelled ? null : progress.cancel,
+                    child: const Text('取消准备')),
+            ],
+          ]),
+        ),
       ),
     );
   }
@@ -353,12 +373,14 @@ class EditableAssetPickerDelegate
                   constraints: BoxConstraints(
                       maxWidth: MediaQuery.sizeOf(context).width * .65),
                   child: TextButton(
-                    onPressed: limited
-                        ? () => PhotoManager.presentLimited()
-                        : path == null
-                            ? null
-                            : () =>
-                                isSwitchingPath.value = !isSwitchingPath.value,
+                    onPressed: _completing
+                        ? null
+                        : limited
+                            ? () => PhotoManager.presentLimited()
+                            : path == null
+                                ? null
+                                : () => isSwitchingPath.value =
+                                    !isSwitchingPath.value,
                     style: TextButton.styleFrom(
                         foregroundColor: MediaStyle.ink,
                         disabledForegroundColor: MediaStyle.muted,
@@ -393,19 +415,23 @@ class EditableAssetPickerDelegate
       );
 
   @override
-  Widget confirmButton(BuildContext context) => AnimatedBuilder(
+  Widget confirmButton(BuildContext context, {bool spinning = false}) =>
+      AnimatedBuilder(
         animation: Listenable.merge([provider, _revision]),
         builder: (context, _) => FilledButton(
           key: const Key('album-complete'),
-          onPressed: _canComplete && !_completing && !_viewing
+          onPressed: _canComplete && !_viewing && !_completing
               ? () => _confirm(context)
               : null,
-          style: MediaStyle.primary,
+          style: _completing && embeddedAlbum
+              ? MediaStyle.submitting
+              : MediaStyle.primary,
           child: MediaConfirmLabel(
               completionLabel,
               completionLabel == '发送'
                   ? ' (${_selection.length})'
-                  : ' (${_selection.length}/${provider.maxAssets})'),
+                  : ' (${_selection.length}/${provider.maxAssets})',
+              spinning: spinning),
         ),
       );
 
@@ -419,9 +445,7 @@ class EditableAssetPickerDelegate
       ]);
 
   @override
-  Duration get switchingPathDuration => bridge.options.embeddedInHostRoute
-      ? embeddedAlbumGridSwitchDuration
-      : super.switchingPathDuration;
+  bool get embeddedAlbum => bridge.options.embeddedInHostRoute;
 
   @override
   Widget loadingIndicator(BuildContext context) {
@@ -508,32 +532,43 @@ class EditableAssetPickerDelegate
               child: Padding(
                   padding: EdgeInsets.only(
                       bottom: MediaQuery.paddingOf(context).bottom),
-                  child: MediaActionBar(
-                      leading: Row(mainAxisSize: MainAxisSize.min, children: [
-                        previewButton(context),
-                        if (bridge.options.showOriginalChoice)
-                          ValueListenableBuilder<int>(
-                              valueListenable: _revision,
-                              builder: (context, _, __) => TextButton.icon(
-                                    onPressed: _closing || _completing
-                                        ? null
-                                        : () {
-                                            bridge.originalSelected =
-                                                !bridge.originalSelected;
-                                            _revision.value++;
-                                          },
-                                    icon: Icon(
-                                        bridge.originalSelected
-                                            ? Icons.check_circle
-                                            : Icons.radio_button_unchecked,
-                                        size: 18),
-                                    label: const Text('原图'),
-                                  )),
-                      ]),
-                      confirm: confirmButton(context),
-                      confirmLabel: completionLabel))),
+                  child: _completing && embeddedAlbum
+                      ? DelayedPickerFeedback(
+                          builder: (spinning) => _actionBar(context, spinning))
+                      : _actionBar(context, false))),
         ],
       );
+
+  Widget _actionBar(BuildContext context, bool spinning) => MediaActionBar(
+      leading: spinning
+          ? CancelPickerConfirmation(
+              onPressed:
+                  bridge.preparation.isActive && !bridge.preparation.isCancelled
+                      ? bridge.preparation.cancel
+                      : null)
+          : Row(mainAxisSize: MainAxisSize.min, children: [
+              previewButton(context),
+              if (bridge.options.showOriginalChoice)
+                ValueListenableBuilder<int>(
+                    valueListenable: _revision,
+                    builder: (context, _, __) => TextButton.icon(
+                          onPressed: _closing || _completing
+                              ? null
+                              : () {
+                                  bridge.originalSelected =
+                                      !bridge.originalSelected;
+                                  _revision.value++;
+                                },
+                          icon: Icon(
+                              bridge.originalSelected
+                                  ? Icons.check_circle
+                                  : Icons.radio_button_unchecked,
+                              size: 18),
+                          label: const Text('原图'),
+                        )),
+            ]),
+      confirm: confirmButton(context, spinning: spinning),
+      confirmLabel: completionLabel);
 
   @override
   Widget previewButton(BuildContext context) => Row(
@@ -543,9 +578,10 @@ class EditableAssetPickerDelegate
               animation: Listenable.merge([provider, _revision]),
               builder: (context, _) => TextButton(
                     key: const Key('album-preview'),
-                    onPressed: _selection.isNotEmpty && !_viewing
-                        ? () => _openPhotos(context, _selection, 0)
-                        : null,
+                    onPressed:
+                        _selection.isNotEmpty && !_viewing && !_completing
+                            ? () => _openPhotos(context, _selection, 0)
+                            : null,
                     style: _bottomTextButtonStyle,
                     child: Text(_selection.isEmpty
                         ? '预览'
@@ -563,7 +599,9 @@ class EditableAssetPickerDelegate
         animation: Listenable.merge([provider, _revision]),
         builder: (context, _) => TextButton(
           key: const Key('album-edit'),
-          onPressed: _selection.any((a) => !a.isKnownVideo) && !_viewing
+          onPressed: _selection.any((a) => !a.isKnownVideo) &&
+                  !_viewing &&
+                  !_completing
               ? () => editSelected(context)
               : null,
           style: _bottomTextButtonStyle,

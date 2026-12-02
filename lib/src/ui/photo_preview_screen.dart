@@ -68,38 +68,6 @@ class PhotoPreviewScreen extends StatefulWidget {
   State<PhotoPreviewScreen> createState() => _PhotoPreviewScreenState();
 }
 
-/// Avoid a bright one-frame flash for cache hits, while keeping slow reads visible.
-class _DelayedPreviewProgress extends StatefulWidget {
-  const _DelayedPreviewProgress();
-
-  @override
-  State<_DelayedPreviewProgress> createState() =>
-      _DelayedPreviewProgressState();
-}
-
-class _DelayedPreviewProgressState extends State<_DelayedPreviewProgress> {
-  Timer? _timer;
-  bool _visible = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _timer = Timer(const Duration(milliseconds: 200), () {
-      if (mounted) setState(() => _visible = true);
-    });
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) =>
-      _visible ? const LinearProgressIndicator() : const SizedBox.shrink();
-}
-
 class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
     with WidgetsBindingObserver {
   // Insertion order is selection order, including items from other albums.
@@ -275,16 +243,30 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
     super.dispose();
   }
 
+  bool _isCurrentAlbumPhoto(SelectedAsset item) =>
+      widget.bridge.preloadsCurrentAlbumImages && item.capture == null;
+
   Future<MediaAsset> _inspect(SelectedAsset selected) => _details.putIfAbsent(
       selected.id,
       () => widget.bridge.inspect(selected.id,
-          refresh: _refreshRequested.remove(selected.id)));
+          refresh: _refreshRequested.remove(selected.id) ||
+              (selected.id == _assets[_index].id &&
+                  _isCurrentAlbumPhoto(selected))));
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    final wasForeground = _foreground;
     _foreground = state == AppLifecycleState.resumed;
     if (_foreground) {
-      // The read may have finished while inactive without a subsequent build.
+      final current = _assets[_index];
+      if (!wasForeground &&
+          _routeIsCurrent &&
+          !_navigating &&
+          !_submitting &&
+          _isCurrentAlbumPhoto(current)) {
+        // Photos may have applied a system edit while this preview was hidden.
+        _details.remove(current.id);
+      }
       setState(() {});
     } else {
       _stopPlayback();
@@ -638,7 +620,11 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       _notice = null;
     });
     try {
-      final original = await widget.bridge.inspect(selected.id);
+      // The first preview frame and entry into the editor must use the same
+      // checked Photos rendition, including while its version check is pending.
+      final original = _isCurrentAlbumPhoto(selected)
+          ? await _inspect(selected)
+          : await widget.bridge.inspect(selected.id);
       _details[selected.id] = Future.value(original);
       if (!mounted) return;
       if (original.isVideo) {
@@ -957,7 +943,11 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                           top: 0,
                           left: 0,
                           right: 0,
-                          child: const _DelayedPreviewProgress()),
+                          child: DelayedPickerFeedback(
+                              delay: const Duration(milliseconds: 200),
+                              builder: (visible) => visible
+                                  ? const LinearProgressIndicator()
+                                  : const SizedBox.shrink())),
                   ]),
                 ),
                 ColoredBox(
@@ -1036,20 +1026,9 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                                       style: const TextStyle(
                                           color: MediaStyle.warning,
                                           fontSize: 12))),
-                            if (_submitting)
-                              TextButton(
-                                  onPressed: _cancelRequested
-                                      ? null
-                                      : _cancelPreparation,
-                                  child: Text(
-                                      _cancelRequested ? '正在取消…' : '取消准备')),
                             if (_allowsSelection)
-                              MediaActionBar(
-                                  confirmLabel: widget.completionLabel,
-                                  leading: _reviewTools(selected, media, busy,
-                                      reviewingRecording),
-                                  confirm: _completionButton(busy,
-                                      media?.isVideo ?? selected.isKnownVideo))
+                              _selectionActions(
+                                  selected, media, busy, reviewingRecording)
                             else
                               Padding(
                                   padding:
@@ -1064,6 +1043,35 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
         ),
       ),
     );
+  }
+
+  Widget _selectionActions(SelectedAsset selected, MediaAsset? media, bool busy,
+      bool reviewingRecording) {
+    final embedded = widget.bridge.options.embeddedInHostRoute;
+    Widget actions(bool showProgress) => Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (showProgress && !embedded)
+              TextButton(
+                onPressed: _cancelRequested ? null : _cancelPreparation,
+                child: Text(_cancelRequested ? '正在取消…' : '取消准备'),
+              ),
+            MediaActionBar(
+              confirmLabel: widget.completionLabel,
+              leading: showProgress && embedded
+                  ? CancelPickerConfirmation(
+                      onPressed: _cancelRequested ? null : _cancelPreparation)
+                  : _reviewTools(selected, media, busy, reviewingRecording),
+              confirm: _completionButton(
+                  busy, media?.isVideo ?? selected.isKnownVideo, showProgress),
+            ),
+          ],
+        );
+
+    if (_submitting && embedded) {
+      return DelayedPickerFeedback(builder: actions);
+    }
+    return actions(_submitting);
   }
 
   Widget _reviewTools(SelectedAsset selected, MediaAsset? media, bool busy,
@@ -1108,7 +1116,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       overflow: TextOverflow.ellipsis,
       style: const TextStyle(color: MediaStyle.muted, fontSize: 13));
 
-  Widget _completionButton(bool busy, bool video) {
+  Widget _completionButton(bool busy, bool video, bool showProgress) {
     final explicitlyEmpty =
         _canSubmit && _selectionWasChanged && _selection.isEmpty;
     final suffix = widget.recordedVideoId != null && _assets.length == 1
@@ -1117,18 +1125,21 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
             ? '（${video ? '当前视频' : '当前照片'}）'
             : ' (${_selection.length})';
     final progress = widget.bridge.preparation;
+    final embedded = widget.bridge.options.embeddedInHostRoute;
     return FilledButton(
       key: const Key('preview-selection-done'),
       onPressed: busy || _selectionCheck != null || explicitlyEmpty
           ? null
           : _completeSelection,
-      style: MediaStyle.primary,
-      child: _submitting
+      style:
+          _submitting && embedded ? MediaStyle.submitting : MediaStyle.primary,
+      child: showProgress && !embedded
           ? ListenableBuilder(
               listenable: progress,
               builder: (_, __) =>
                   Text(progress.isActive ? progress.label : '正在准备…'))
-          : MediaConfirmLabel(widget.completionLabel, suffix),
+          : MediaConfirmLabel(widget.completionLabel, suffix,
+              spinning: showProgress && embedded),
     );
   }
 

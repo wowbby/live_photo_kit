@@ -1,0 +1,136 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:live_photo_kit/src/api/photo_picker_options.dart';
+import 'package:live_photo_kit/src/media/media_bridge.dart';
+import 'package:wechat_assets_picker/wechat_assets_picker.dart';
+
+class _IosBridge extends MediaBridge {
+  @override
+  String get platform => 'ios';
+}
+
+class _Album {
+  final bridge = _IosBridge();
+  final read = Completer<void>();
+  late final Future<List<SelectedAsset>?> result;
+  int confirmations = 0;
+
+  Future<void> open(WidgetTester tester) async {
+    const channel = MethodChannel('com.fluttercandies/photo_manager');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'requestPermissionExtend':
+          return PermissionState.authorized.index;
+        case 'getAssetPathList':
+          return {
+            'data': [
+              {'id': 'all', 'name': 'Album', 'isAll': true, 'assetCount': 1}
+            ]
+          };
+        case 'isLocallyAvailable':
+          return true;
+        case 'getAssetCountFromPath':
+          return 1;
+        case 'getAssetListPaged':
+        case 'getAssetListRange':
+          return {
+            'data': [
+              {'id': 'photo', 'type': 1, 'width': 1, 'height': 1}
+            ]
+          };
+        case 'getThumb':
+          return base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC'
+              'AAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    const home = Key('host');
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(key: home)));
+    final context = tester.element(find.byKey(home));
+    result = bridge.withEditDirectory(
+        Directory.systemTemp,
+        () => bridge.pick(context, const [], maxAssets: 1,
+                onConfirm: (selection) async {
+              confirmations++;
+              bridge.preparation.begin(selection.length);
+              try {
+                await bridge.preparation.waitForRead(read.future);
+              } finally {
+                bridge.preparation.finish();
+              }
+            }),
+        options: const PhotoPickerOptions(
+            currentAlbumImages: true, embeddedInHostRoute: true));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 201));
+    expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+    await tester.tap(find.byKey(const Key('album-select-photo')));
+    await tester.pump();
+    expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
+  }
+}
+
+Finder get complete => find.byKey(const Key('album-complete'));
+Finder get progress => find.textContaining('正在准备');
+Finder get spinner => find.byKey(const Key('picker-confirm-spinner'));
+Finder get cancel => find.byKey(const Key('picker-cancel-confirmation'));
+
+void main() {
+  testWidgets('a fast single image completes without showing preparation text',
+      (tester) async {
+    final album = _Album();
+    await album.open(tester);
+    await tester.tap(complete);
+    await tester.pump();
+    expect(album.confirmations, 1);
+    expect(progress, findsNothing);
+    expect(spinner, findsNothing);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(progress, findsNothing);
+    album.read.complete();
+    await tester.pumpAndSettle();
+    expect((await album.result)!.single.id, 'photo');
+    expect(progress, findsNothing);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+
+  testWidgets(
+      'a slow confirmation blocks repeat and back, and can be cancelled',
+      (tester) async {
+    final album = _Album();
+    await album.open(tester);
+    final bounds = tester.getRect(complete);
+    final point = bounds.center;
+    await tester.tapAt(point);
+    await tester.pump();
+    await tester.tapAt(point);
+    await tester.binding.handlePopRoute();
+    await tester.pump(const Duration(milliseconds: 399));
+    expect(progress, findsNothing);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(album.confirmations, 1);
+    expect(progress, findsNothing);
+    expect(spinner, findsOneWidget);
+    expect(tester.getSize(spinner), const Size.square(16));
+    expect(tester.getRect(complete), bounds);
+    expect(tester.getRect(cancel).center.dy, closeTo(bounds.center.dy, 1));
+    expect(find.text('取消准备'), findsNothing);
+    await tester.tap(cancel);
+    await tester.pumpAndSettle();
+    expect(progress, findsNothing);
+    expect(complete, findsOneWidget);
+    expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
+    album.read.complete();
+    await tester.tap(complete);
+    await tester.pumpAndSettle();
+    expect((await album.result)!.single.id, 'photo');
+    expect(album.confirmations, 2);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
+}

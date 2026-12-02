@@ -7,6 +7,14 @@ import UniformTypeIdentifiers
     static func main() throws {
         let options = CurrentAlbumImageExport.options()
         precondition(options.version == .current && options.deliveryMode == .highQualityFormat && options.isNetworkAccessAllowed)
+        let date = Date(timeIntervalSinceReferenceDate: 800_000_000)
+        func version(_ date: Date?, _ width: Int = 8) -> String? {
+            CurrentAlbumImageExport.sourceVersion(modificationDate: date, width: width, height: 4)
+        }
+        precondition(version(nil) == nil)
+        precondition(version(date) != nil && version(date) == version(date))
+        precondition(version(date) != version(date.addingTimeInterval(0.0001)))
+        precondition(version(date) != version(date, 4))
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let draft = root.appendingPathComponent(".photo_kit_drafts/session_sample/current")
         try FileManager.default.createDirectory(at: draft, withIntermediateDirectories: true)

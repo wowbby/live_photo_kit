@@ -12,6 +12,7 @@ import '../ui/album_route.dart';
 import '../ui/editable_asset_picker.dart';
 import '../ui/inline_motion_view.dart';
 import '../ui/ohos_photo_picker.dart';
+import 'current_album_image_reads.dart';
 import 'edit_draft_store.dart';
 import 'export_service.dart';
 import 'media_asset.dart';
@@ -123,7 +124,16 @@ class MediaBridge {
   PhotoPickerOptions get options => _options;
   Future<SelectedAsset?>? _capturePending;
   bool originalSelected = false;
-  final _currentImages = <String, Future<MediaAsset>>{};
+  late var _currentImages = CurrentAlbumImageReads(_exportAlbumImage);
+  bool get preloadsCurrentAlbumImages =>
+      options.embeddedInHostRoute &&
+      options.currentAlbumImages &&
+      platform == 'ios';
+
+  void preloadCurrentAlbumImages(Iterable<String> ids, {required bool paused}) {
+    if (preloadsCurrentAlbumImages) _currentImages.select(ids, paused: paused);
+  }
+
   final _captures = <String, MediaAsset>{};
   static int _captureSequence = 0;
 
@@ -145,7 +155,8 @@ class MediaBridge {
       _editDirectoryOverride = null;
       _options = const PhotoPickerOptions();
       _captures.clear();
-      _currentImages.clear();
+      _currentImages.close();
+      _currentImages = CurrentAlbumImageReads(_exportAlbumImage);
       originalSelected = false;
     }
   }
@@ -593,16 +604,16 @@ class MediaBridge {
     if (options.currentAlbumImages &&
         const {'ios', 'android'}.contains(platform) &&
         !_captures.containsKey(id)) {
-      final cached = _currentImages[id];
-      if (cached != null) return cached;
-      final pending = _exportAlbumImage(id);
-      _currentImages[id] = pending;
-      try {
-        return await pending;
-      } catch (_) {
-        if (identical(_currentImages[id], pending)) _currentImages.remove(id);
-        rethrow;
+      if (refresh && preloadsCurrentAlbumImages) {
+        return _currentImages.readCurrent(id, (image) async {
+          final version = await _channel.invokeMethod<String>(
+              'currentAlbumImageVersion', {'assetId': id});
+          return version != null &&
+              version == image.metadata['sourceVersion'] &&
+              await _resourcesIntact(image);
+        });
       }
+      return _currentImages.read(id);
     }
     final limit = _albumByteLimit;
     final local = _localPreloads[(id, limit)];
@@ -648,7 +659,11 @@ class MediaBridge {
         'displayName': name,
         'stillPath': path,
         'exportReady': true,
-        'metadata': {'source': 'currentAlbumImage'},
+        'metadata': {
+          'source': 'currentAlbumImage',
+          if (value?['sourceVersion'] is String)
+            'sourceVersion': value!['sourceVersion'],
+        },
         'resources': [
           {
             'path': path,
@@ -670,7 +685,7 @@ class MediaBridge {
   Future<MediaAsset> inspectForSubmission(String id) {
     if (options.currentAlbumImages &&
         const {'ios', 'android'}.contains(platform)) {
-      return inspect(id);
+      return inspect(id, refresh: preloadsCurrentAlbumImages);
     }
     if (_inspections[id]?.canExportOriginals == true && platform != 'ohos') {
       return _inspectNative(id,

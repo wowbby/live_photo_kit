@@ -3,6 +3,7 @@ import 'package:wechat_assets_picker/wechat_assets_picker.dart';
 
 import '../ui/media_style.dart';
 import '../ui/album_route.dart';
+import '../ui/first_album_grid.dart';
 import '../ui/inline_motion_view.dart';
 import '../ui/video_reference_preview.dart';
 import 'photo_picker.dart' show PhotoKitException, PhotoKitErrorCode;
@@ -90,7 +91,8 @@ class _VideoAlbumDelegate extends AssetPickerDelegate {
 }
 
 class _VideoGrid
-    extends DefaultAssetPickerBuilderDelegate<DefaultAssetPickerProvider> {
+    extends DefaultAssetPickerBuilderDelegate<DefaultAssetPickerProvider>
+    with EmbeddedAlbumGridPresentation {
   _VideoGrid(
       {required super.provider,
       required this.embedded,
@@ -100,8 +102,7 @@ class _VideoGrid
 
   final bool embedded;
   @override
-  Duration get switchingPathDuration =>
-      embedded ? embeddedAlbumGridSwitchDuration : super.switchingPathDuration;
+  bool get embeddedAlbum => embedded;
 
   @override
   Future<void> viewAsset(

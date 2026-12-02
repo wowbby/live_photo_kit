@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -23,6 +25,13 @@ abstract final class MediaStyle {
     shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
     textStyle: const TextStyle(
         fontSize: 15, fontWeight: FontWeight.w600, height: 1.25),
+  );
+
+  // Keep the same appearance during submission while disabling taps and
+  // exposing the real button state to assistive technologies.
+  static final submitting = primary.copyWith(
+    backgroundColor: const WidgetStatePropertyAll(accent),
+    foregroundColor: const WidgetStatePropertyAll(onAccent),
   );
 
   static final theme = ThemeData(
@@ -69,6 +78,57 @@ abstract final class MediaStyle {
       textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
     )),
   );
+}
+
+/// Keeps the current UI in place during fast operations without delaying the work.
+class DelayedPickerFeedback extends StatefulWidget {
+  const DelayedPickerFeedback({
+    super.key,
+    this.delay = const Duration(milliseconds: 400),
+    required this.builder,
+  });
+
+  final Duration delay;
+  final Widget Function(bool visible) builder;
+
+  @override
+  State<DelayedPickerFeedback> createState() => _DelayedPickerFeedbackState();
+}
+
+class _DelayedPickerFeedbackState extends State<DelayedPickerFeedback> {
+  Timer? _timer;
+  late bool _visible;
+
+  @override
+  void initState() {
+    super.initState();
+    _visible = widget.delay == Duration.zero;
+    if (!_visible) {
+      _timer = Timer(widget.delay, () => setState(() => _visible = true));
+    }
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(_visible);
+}
+
+/// Reuses the action bar's leading slot so the trailing button keeps its bounds.
+class CancelPickerConfirmation extends StatelessWidget {
+  const CancelPickerConfirmation({super.key, required this.onPressed});
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) => TextButton(
+        key: const Key('picker-cancel-confirmation'),
+        onPressed: onPressed,
+        child: const Text('取消', semanticsLabel: '取消本次提交'),
+      );
 }
 
 /// Album and review actions move onto separate rows when their native-size
@@ -132,11 +192,36 @@ class MediaActionBar extends StatelessWidget {
 
 /// Keep a short selection count visible even when the host supplies a long verb.
 class MediaConfirmLabel extends StatelessWidget {
-  const MediaConfirmLabel(this.label, this.suffix, {super.key});
+  const MediaConfirmLabel(this.label, this.suffix,
+      {super.key, this.spinning = false});
+  final bool spinning;
   final String label, suffix;
 
   @override
   Widget build(BuildContext context) {
+    final label = _label(context);
+    if (!spinning) return label;
+    return Stack(alignment: Alignment.center, children: [
+      Visibility(
+          visible: false,
+          maintainSize: true,
+          maintainAnimation: true,
+          maintainState: true,
+          child: label),
+      const Positioned.fill(
+          child: Center(
+              child: SizedBox.square(
+        dimension: 16,
+        child: CircularProgressIndicator(
+            key: Key('picker-confirm-spinner'),
+            color: MediaStyle.onAccent,
+            strokeWidth: 2,
+            semanticsLabel: '处理中'),
+      ))),
+    ]);
+  }
+
+  Widget _label(BuildContext context) {
     final full = '$label$suffix';
     if (suffix.isEmpty || label.runes.length <= 4) {
       return Text(full, maxLines: 1, overflow: TextOverflow.ellipsis);

@@ -137,6 +137,20 @@ final class LivePhotoMediaAdapter {
                 result(error("busy", "请先关闭当前媒体预览。")); return
             }
             captureCoordinator.capture(arguments: args, result: result)
+        case "currentAlbumImageVersion":
+            guard let id = args["assetId"] as? String, !id.isEmpty else {
+                result(error("invalid_arguments", "缺少照片标识。")); return
+            }
+            withPhotoAccess(result: result) { [self] in
+                worker.async {
+                    do {
+                        let version = try CurrentAlbumImageExport.currentVersion(id: id)
+                        DispatchQueue.main.async { result(version) }
+                    } catch {
+                        DispatchQueue.main.async { result(self.error("source_unavailable", "无法读取所选照片，请重新选择。")) }
+                    }
+                }
+            }
         case "exportCurrentAlbumImage":
             guard let id = args["assetId"] as? String, !id.isEmpty,
                   let folder = args["destinationDirectory"] as? String else {
