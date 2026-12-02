@@ -1,0 +1,31 @@
+group = "dev.livephoto.kit"
+version = "1.0-SNAPSHOT"
+
+buildscript {
+    ext.kotlin_version = "1.8.22"
+    repositories { google(); mavenCentral() }
+    dependencies {
+        classpath "com.android.tools.build:gradle:8.1.0"
+        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:$kotlin_version"
+    }
+}
+
+apply plugin: "com.android.library"
+apply plugin: "kotlin-android"
+
+android {
+    namespace = "dev.livephoto.kit"
+    compileSdk = 36
+    defaultConfig { minSdk = 21 }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+    kotlinOptions { jvmTarget = JavaVersion.VERSION_17 }
+    sourceSets { main.java.srcDirs += "src/main/kotlin" }
+}
+
+dependencies {
+    implementation "androidx.core:core:1.12.0"
+    implementation "androidx.activity:activity:1.8.1"
+}

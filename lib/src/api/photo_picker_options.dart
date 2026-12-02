@@ -1,0 +1,66 @@
+/// Media types offered by a single entry point. Photos include live photos.
+enum PhotoMediaMode {
+  photoOnly,
+  videoOnly,
+  photoAndVideo;
+
+  bool allows({required bool video}) =>
+      video ? this != photoOnly : this != videoOnly;
+}
+
+class PhotoPickerOptions {
+  const PhotoPickerOptions(
+      {this.maxCount = 9,
+      this.confirmText = '完成',
+      this.allowEditing = true,
+      this.enableCamera = false,
+      this.albumMode = PhotoMediaMode.photoOnly,
+      this.captureMode = PhotoMediaMode.photoOnly,
+      this.maxVideoBytes,
+      this.maxVideoDuration,
+      this.maxRecordingDuration = const Duration(minutes: 1),
+      this.saveCapturedToAlbum = false});
+
+  /// Show a camera entry in the album picker. Captures share [maxCount].
+  final bool enableCamera;
+
+  /// Offer editing controls in the picker and capture preview.
+  final bool allowEditing;
+
+  /// The album and camera may offer different media types.
+  final PhotoMediaMode albumMode, captureMode;
+
+  /// Inclusive limits per standalone album video. Live photos and recordings
+  /// are exempt. A null value leaves that dimension unrestricted.
+  final int? maxVideoBytes;
+  final Duration? maxVideoDuration;
+
+  /// Inclusive time limit for a new recording, in milliseconds.
+  final Duration maxRecordingDuration;
+
+  /// Save the confirmed camera original to the system album. Editing and picker
+  /// cancellation do not overwrite or remove that saved original. Defaults off.
+  final bool saveCapturedToAlbum;
+  final int maxCount;
+  final String confirmText;
+}
+
+/// Applied to original standalone album videos before confirming delivery.
+String? albumVideoLimitError(PhotoPickerOptions options,
+    {required int bytes, required int? durationMs}) {
+  final maxBytes = options.maxVideoBytes;
+  final maxDuration = options.maxVideoDuration;
+  if (maxBytes != null && bytes > maxBytes) {
+    final limit = maxBytes % (1024 * 1024) == 0
+        ? '${maxBytes ~/ (1024 * 1024)} MiB'
+        : '$maxBytes 字节';
+    return '视频大小超过 $limit，请选择其他视频。';
+  }
+  if (maxDuration != null &&
+      (durationMs == null || durationMs > maxDuration.inMilliseconds)) {
+    return durationMs == null
+        ? '无法确认视频时长，请选择其他视频。'
+        : '视频时长超过 ${maxDuration.inMilliseconds / 1000} 秒，请选择其他视频。';
+  }
+  return null;
+}

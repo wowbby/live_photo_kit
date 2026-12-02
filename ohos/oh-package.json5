@@ -1,0 +1,9 @@
+{
+  "name": "live_photo_kit",
+  "version": "0.1.0",
+  "description": "Live Photo Kit native media and picker integration",
+  "main": "index.ets",
+  "author": "",
+  "license": "UNLICENSED",
+  "dependencies": {}
+}

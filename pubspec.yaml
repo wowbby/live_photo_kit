@@ -1,0 +1,35 @@
+name: live_photo_kit
+description: "Photo picking, editing and original-preserving media delivery for iOS, Android and OHOS."
+publish_to: 'none'
+version: 0.1.0
+
+environment:
+  sdk: ^3.6.2
+
+dependencies:
+  flutter:
+    sdk: flutter
+  flutter_localizations:
+    sdk: flutter
+  wechat_assets_picker: ^10.1.3
+  photo_manager: ^3.12.0
+  crypto: ^3.0.3
+  path: ^1.9.0
+  archive: ^3.6.1
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: 5.0.0
+
+flutter:
+  uses-material-design: true
+  plugin:
+    platforms:
+      android:
+        package: dev.livephoto.kit
+        pluginClass: LivePhotoKitPlugin
+      ios:
+        pluginClass: LivePhotoKitPlugin
+      ohos:
+        pluginClass: LivePhotoKitPlugin

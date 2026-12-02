@@ -1,0 +1,110 @@
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const vm = require('node:vm');
+const assert = require('node:assert/strict');
+const {test} = require('node:test');
+const ts = require('typescript');
+
+function createPicker(t, maximum, initialUris, requestGrant) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ohos-edited-preview-'));
+  t.after(() => fs.rmSync(root, {recursive:true,force:true}));
+  const source = fs.readFileSync('ohos/src/main/ets/media/EmbeddedPhotoPicker.ets','utf8').split('\n@Builder')[0];
+  const code = ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText;
+  const storage = new Map(), replacements = [], authorized = [], module = {exports:{}};
+  const native = {PlatformView:class {}, PlatformViewFactory:class {}, MethodChannel:class {setMethodCallHandler(){} invokeMethod(){}}, StandardMessageCodec:{INSTANCE:{}}};
+  const picker = { PickerOptions:class {}, PickerController:class {
+    setData(){}
+    setPhotoBrowserUIElementVisibility(){}
+    replacePhotoPickerPreview(uri,path,cb){replacements.push(path);cb(null);}
+  }, PickerColorMode:{DARK:2}, PhotoBrowserUIElement:{BACK_BUTTON:1},
+    SelectMode:{SINGLE_SELECT:0,MULTI_SELECT:1}, DataType:{SET_SELECTED_URIS:'set'} };
+  const draftModule={exports:{}};
+  const draftSource=fs.readFileSync('ohos/src/main/ets/media/DraftSession.ets','utf8');
+  vm.runInNewContext(ts.transpileModule(draftSource,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{
+    exports:draftModule.exports,require:()=>({default:{lstatSync:fs.lstatSync,readTextSync:p=>fs.readFileSync(p,'utf8')}})
+  });
+  vm.runInNewContext(code,{module,exports:module.exports,Map,AppStorage:{
+    setOrCreate:(k,v)=>storage.set(k,v),get:k=>storage.get(k)
+  },require(id) {
+    if (id==='./DraftSession') return draftModule.exports;
+    if (id==='@ohos/flutter_ohos') return native;
+    if (id.endsWith('PhotoPickerComponent')) return picker;
+    if (id.endsWith('deviceInfo')) return {default:{sdkApiVersion:17}};
+    if (id.endsWith('photoAccessHelper')) return {default:{PhotoViewMIMETypes:{IMAGE_TYPE:1},
+      getPhotoAccessHelper: () => ({requestPhotoUrisReadPermission: requestGrant, release: async () => {}})}};
+    if (id.endsWith('file.fs')) return {default:{lstatSync:fs.lstatSync,readTextSync:p=>fs.readFileSync(p,'utf8')}};
+    return {default:{getUriFromPath:p=>p}};
+  }});
+  const view=new module.exports.EmbeddedPhotoPickerFactory(()=>({filesDir:root}),{},uri=>authorized.push(uri))
+    .create({},3,new Map([['maxAssets',maximum],['selectedUris',initialUris]]));
+  view.controllerReady();
+  t.after(() => view.dispose());
+  return {root, view, replacements, authorized};
+}
+
+test('quick confirmation only registers the current URI after its explicit system grant', async t => {
+  const a = 'file://media/Photo/1', b = 'file://media/Photo/2';
+  let resolve, requests = 0;
+  const {view, authorized} = createPicker(t, 3, [], uris => {
+    assert.deepEqual(Array.from(uris), [a]);
+    requests++;
+    return new Promise(done => { resolve = done; });
+  });
+  const confirm = uri => new Promise((success, reject) => view.onMethodCall(
+    {method: 'authorizeCurrent', argument: () => uri}, {success, error: reject}));
+  view.browserChanged({uri:a});
+  assert.equal(await confirm(b), false);
+  assert.equal(requests, 0);
+  let pending = confirm(a);
+  resolve([]);
+  assert.equal(await pending, false);
+  pending = confirm(a);
+  view.browserChanged({uri:b});
+  resolve([a]);
+  assert.equal(await pending, false);
+  assert.deepEqual(authorized, []);
+  view.browserChanged({uri:a});
+  pending = confirm(a);
+  resolve([a]);
+  assert.equal(await pending, true);
+  assert.deepEqual(authorized, [a]);
+  view.selected(b);
+  assert.equal(await confirm(a), false);
+  assert.equal(requests, 3);
+});
+
+test('single selection replaces its previous URI and tolerates the old deselect callback', t => {
+  const a = 'file://media/Photo/1', b = 'file://media/Photo/2';
+  const {view} = createPicker(t, 1, [a]);
+  assert.equal(view.options.selectMode, 0);
+  view.selected(b);
+  view.deselected(a);
+  let uris;
+  view.onMethodCall({method:'getState'}, {success: state => {uris = state.get('uris');}});
+  assert.deepEqual(Array.from(uris), [b]);
+});
+
+test('only selected assets and owned edit files can replace the displayed thumbnail', t => {
+  const uri = 'file://media/Photo/1';
+  const {root,view,replacements} = createPicker(t,9,[uri]);
+  const session=path.join(root,'exports','.photo_kit_drafts','session_test');
+  const edited=path.join(session,'photo_edit_1','edited.png');
+  fs.mkdirSync(path.dirname(edited),{recursive:true});
+  fs.writeFileSync(edited,'edited image');
+  const replace=(p,id=uri)=>{
+    let status;
+    view.onMethodCall({method:'replacePreview',argument:k=>k==='assetId'?id:p},
+      {success:()=>{status='ok';},error:code=>{status=code;}});
+    return status;
+  };
+  assert.equal(replace(edited),'picker_failed');
+  fs.writeFileSync(path.join(session,'.owner.json'),JSON.stringify({owner:'live_photo_kit',schemaVersion:1}));
+  assert.equal(replace(edited),'ok');
+  assert.equal(replace(edited,'file://media/Photo/2'),'picker_failed');
+  fs.symlinkSync(path.dirname(edited),path.join(session,'photo_edit_alias'));
+  assert.equal(replace(path.join(session,'photo_edit_alias','edited.png')),'picker_failed');
+  assert.equal(replace(session+'/../session_test/photo_edit_1/edited.png'),'picker_failed');
+  assert.equal(replace(null),'ok');
+  assert.deepEqual(replacements,[edited,uri]);
+});

@@ -1,0 +1,405 @@
+import 'dart:async';
+import 'dart:io';
+import 'dart:ui' as ui;
+
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:live_photo_kit/live_photo_kit.dart';
+import 'package:live_photo_kit/src/api/photo_picker.dart'
+    show createPhotoPickerResult;
+import 'package:live_photo_kit/src/media/edit_draft_store.dart';
+import 'package:live_photo_kit/src/media/media_asset.dart';
+import 'package:live_photo_kit/src/media/media_bridge.dart';
+import 'package:live_photo_kit/src/media/photo_edit.dart';
+import 'package:live_photo_kit/src/media/photo_submission.dart';
+
+class ReviewBridge extends MediaBridge {
+  ReviewBridge(this.root, this.media);
+  final Directory root;
+  final Map<String, MediaAsset> media;
+  int picks = 0;
+  int edits = 0;
+  int inspections = 0;
+  bool failPreparation = false;
+  Completer<void>? preparing;
+  @override
+  Future<Directory> exportDirectory() async => root;
+  @override
+  Future<Directory> editDirectory() {
+    edits++;
+    return super.editDirectory();
+  }
+
+  @override
+  Future<MediaAsset> inspect(String id, {bool refresh = false}) async {
+    inspections++;
+    if (refresh && preparing != null) await preparing!.future;
+    if (refresh && failPreparation) {
+      throw StateError('review preparation failed');
+    }
+    return media[id]!;
+  }
+
+  @override
+  Future<T> withRetainedResources<T>(
+          MediaAsset asset, Future<T> Function() action) =>
+      action();
+  @override
+  Future<List<SelectedAsset>?> pick(
+      BuildContext context, List<SelectedAsset> selected,
+      {int maxAssets = 9,
+      String completionLabel = '完成',
+      bool enableCamera = false,
+      bool saveCapturedToAlbum = false,
+      Future<void> Function(List<SelectedAsset>)? onConfirm}) async {
+    picks++;
+    throw StateError('review must not open album picker');
+  }
+
+  @override
+  Widget buildInlinePreview(MediaAsset asset,
+          {VoidCallback? onReady,
+          required ValueChanged<bool> onCompleted,
+          required ValueChanged<Object> onError}) =>
+      const SizedBox();
+}
+
+void main() {
+  late Directory root;
+  late File image;
+  late ReviewBridge bridge;
+  late BuildContext context;
+  late int bytes;
+  MediaAsset media(String id, {bool live = false}) => MediaAsset.fromMap({
+        'assetId': id,
+        'format': live ? 'livePhoto' : 'still',
+        'status': live ? 'verified' : 'still',
+        'exportReady': true,
+        'stillPath': image.path,
+        if (live) 'videoPath': '${root.path}/video.mov',
+        'resources': [
+          {
+            'path': image.path,
+            'name': '$id.png',
+            'role': 'originalPhoto',
+            'mimeType': 'image/png',
+            'bytes': bytes,
+            'isOriginal': true
+          },
+          if (live)
+            {
+              'path': '${root.path}/video.mov',
+              'name': 'video.mov',
+              'role': 'pairedVideo',
+              'mimeType': 'video/quicktime',
+              'bytes': 3,
+              'isOriginal': true
+            },
+        ],
+      });
+  PhotoPickerResult result(
+          {List<String> ids = const ['a'],
+          Set<EditDraftSession> drafts = const {},
+          PhotoEditResult? edit}) =>
+      createPhotoPickerResult([
+        for (final id in ids)
+          PreparedPhoto(
+              selected: SelectedAsset(id: id, name: id, edit: edit),
+              media: bridge.media[id]!)
+      ], bridge, drafts: drafts);
+  Future<void> mount(WidgetTester tester) async {
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (value) {
+      context = value;
+      return const SizedBox();
+    })));
+  }
+
+  Future<void> settle(WidgetTester tester) async {
+    // Native file/image decoding uses real async work; yield between frames
+    // instead of spinning pumpAndSettle while the editor shows its progress.
+    for (var frame = 0; frame < 10; frame++) {
+      await Future<void>.delayed(const Duration(milliseconds: 15));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+  }
+
+  setUp(() async {
+    root = await Directory.systemTemp.createTemp('photo-review-');
+    final recorder = ui.PictureRecorder();
+    Canvas(recorder).drawColor(Colors.blue, BlendMode.src);
+    final picture = recorder.endRecording();
+    final rendered = await picture.toImage(4, 4);
+    final data = await rendered.toByteData(format: ui.ImageByteFormat.png);
+    rendered.dispose();
+    picture.dispose();
+    image = await File('${root.path}/image.png')
+        .writeAsBytes(data!.buffer.asUint8List());
+    bytes = await image.length();
+    await File('${root.path}/video.mov').writeAsBytes([1, 2, 3]);
+    bridge = ReviewBridge(root, {'a': media('a'), 'b': media('b')});
+  });
+  tearDown(() async {
+    await root.delete(recursive: true);
+  });
+
+  testWidgets(
+      'review validates empty duplicate index bridge and disposed items',
+      (tester) async {
+    await mount(tester);
+    final old = result();
+    final otherBridge = ReviewBridge(root, bridge.media);
+    final other = createPhotoPickerResult([
+      PreparedPhoto(
+          selected: const SelectedAsset(id: 'b', name: 'b'),
+          media: bridge.media['b']!)
+    ], otherBridge);
+    for (final operation in <Future<PhotoPickerResult> Function()>[
+      () => PhotoPicker.review(context, items: []),
+      () => PhotoPicker.review(context,
+          items: [old.items.single, old.items.single]),
+      () => PhotoPicker.review(context, items: old.items, initialIndex: 1),
+      () => PhotoPicker.review(context, items: old.items, confirmText: ' '),
+      () => PhotoPicker.review(context, items: [...old.items, ...other.items]),
+    ]) {
+      await expectLater(
+          operation(),
+          throwsA(isA<PhotoKitException>().having(
+              (e) => e.code, 'code', PhotoKitErrorCode.invalidArgument)));
+    }
+    await old.dispose();
+    await expectLater(
+        PhotoPicker.review(context, items: old.items),
+        throwsA(isA<PhotoKitException>().having(
+            (e) => e.code, 'code', PhotoKitErrorCode.sourceUnavailable)));
+    expect(bridge.picks, 0);
+    await other.dispose();
+  });
+
+  testWidgets('review confirms reordered selection without opening album',
+      (tester) async {
+    await tester.runAsync(() async {
+      await mount(tester);
+      final old = result(ids: ['a', 'b']);
+      final pending = PhotoPicker.review(context,
+          items: old.items, initialIndex: 1, confirmText: '使用照片');
+      await settle(tester);
+      expect(find.text('2 / 2'), findsOneWidget);
+      expect(find.byKey(const Key('preview-edit')), findsOneWidget);
+      await tester.tap(find.byKey(const Key('preview-selection-toggle')));
+      await tester.tap(find.byKey(const Key('preview-selection-done')));
+      await settle(tester);
+      final updated = await pending;
+      expect(updated.items.map((i) => i.sourceId), ['a']);
+      expect(old.items.length, 2);
+      expect(old.isDisposed, false);
+      expect(bridge.picks, 0);
+      await updated.dispose();
+      await old.dispose();
+    });
+  });
+
+  testWidgets('covered confirmation returns only after host dialog closes',
+      (tester) async {
+    await tester.runAsync(() async {
+      await mount(tester);
+      final original = result();
+      final pending = PhotoPicker.review(context, items: original.items);
+      await settle(tester);
+      bridge.preparing = Completer<void>();
+      await tester.tap(find.byKey(const Key('preview-selection-done')));
+      await settle(tester);
+      final dialog = showDialog<void>(
+          context: context,
+          builder: (_) => const AlertDialog(content: Text('Host dialog')));
+      await settle(tester);
+      bridge.preparing!.complete();
+      await settle(tester);
+      expect(find.text('Host dialog'), findsOneWidget);
+      Navigator.of(context).pop();
+      await settle(tester);
+      await dialog;
+      expect(find.text('1 / 1'), findsNothing);
+      final returned = await pending;
+      expect(returned.items.single.sourceId, 'a');
+      await returned.dispose();
+      await original.dispose();
+    });
+  });
+
+  testWidgets('cancel preparation keeps the selection available to retry',
+      (tester) async {
+    await tester.runAsync(() async {
+      await mount(tester);
+      final original = result(ids: ['a', 'b']);
+      final pending = PhotoPicker.review(context, items: original.items);
+      await settle(tester);
+      bridge.preparing = Completer<void>();
+      await tester.tap(find.byKey(const Key('preview-selection-done')));
+      await settle(tester);
+      expect(find.textContaining('1/2'), findsOneWidget);
+      await tester.tap(find.text('取消准备'));
+      await settle(tester);
+      // The native reader is still blocked. The user can already select or retry.
+      expect(find.text('完成 (2)'), findsOneWidget);
+      expect(find.text('取消准备'), findsNothing);
+      bridge.preparing!.complete();
+      await settle(tester);
+      bridge.preparing = null;
+      await tester.tap(find.byKey(const Key('preview-selection-done')));
+      await settle(tester);
+      final returned = await pending;
+      expect(returned.items.map((item) => item.sourceId), ['a', 'b']);
+      await returned.dispose();
+      await original.dispose();
+    });
+  });
+
+  testWidgets('review preparation failure stays on page and retries',
+      (tester) async {
+    await tester.runAsync(() async {
+      await mount(tester);
+      final old = result();
+      final pending = PhotoPicker.review(context, items: old.items);
+      await settle(tester);
+      bridge.failPreparation = true;
+      await tester.tap(find.byKey(const Key('preview-selection-done')));
+      await settle(tester);
+      expect(find.textContaining('review preparation failed'), findsOneWidget);
+      expect(find.byKey(const Key('preview-selection-done')), findsOneWidget);
+      bridge.failPreparation = false;
+      await tester.tap(find.byKey(const Key('preview-selection-done')));
+      await settle(tester);
+      final updated = await pending;
+      expect(updated.isCancelled, false);
+      await updated.dispose();
+      await old.dispose();
+    });
+  });
+
+  testWidgets(
+      'review borrows inherited draft after source disposal and retains new result',
+      (tester) async {
+    await tester.runAsync(() async {
+      final session =
+          await EditDraftStore(Directory('${root.path}/.photo_kit_drafts'))
+              .createSession();
+      final copy = await image.copy('${session.directory.path}/edit.png');
+      final old = result(
+          drafts: {session},
+          edit: PhotoEditResult(
+              sourceAssetId: 'a',
+              path: copy.path,
+              width: 4,
+              height: 4,
+              bytes: bytes,
+              sourceSha256: '',
+              recipe: PhotoEditRecipe()));
+      await session.release();
+      await mount(tester);
+      final pending = PhotoPicker.review(context, items: old.items);
+      await old.dispose();
+      await settle(tester);
+      expect(await copy.exists(), true);
+      await tester.tap(find.byKey(const Key('preview-selection-done')));
+      await settle(tester);
+      final updated = await pending;
+      expect(updated.items.single.isEdited, true);
+      expect(await copy.exists(), true);
+      await updated.dispose();
+      expect(await copy.exists(), false);
+    });
+  });
+  testWidgets(
+      'editing then cancelling review does not change old item or leak new draft',
+      (tester) async {
+    await tester.runAsync(() async {
+      await mount(tester);
+      final old = result();
+      final pending = PhotoPicker.review(context, items: old.items);
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('preview-edit')));
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('editor-apply')));
+      await settle(tester);
+      await settle(tester);
+      expect(find.text('已编辑 · 静态照片'), findsOneWidget);
+      expect(bridge.edits, 1,
+          reason: 'editor must use owning bridge and active draft scope');
+      final drafts = Directory('${root.path}/.photo_kit_drafts');
+      final created = await drafts
+          .list(recursive: true)
+          .where((f) => f.path.endsWith('edited.png'))
+          .toList();
+      expect(created, isNotEmpty);
+      expect(old.items.single.isEdited, false);
+      await tester.pageBack();
+      await settle(tester);
+      final cancelled = await pending;
+      expect(cancelled.isCancelled, true);
+      expect(old.items.single.isEdited, false);
+      for (final file in created) {
+        expect(await file.exists(), false);
+      }
+      expect(await image.exists(), true);
+      await old.dispose();
+    });
+  });
+
+  testWidgets(
+      'live toggle cancels privately and confirmation creates static delivery',
+      (tester) async {
+    await tester.runAsync(() async {
+      bridge.media['a'] = media('a', live: true);
+      await mount(tester);
+      final old = result();
+      var pending = PhotoPicker.review(context, items: old.items);
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('preview-motion-toggle')));
+      await tester.pageBack();
+      await settle(tester);
+      expect((await pending).isCancelled, true);
+      expect(old.items.single.kind, PhotoKind.live);
+      pending = PhotoPicker.review(context, items: old.items);
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('preview-motion-toggle')));
+      await tester.tap(find.byKey(const Key('preview-selection-done')));
+      await settle(tester);
+      await settle(tester);
+      final updated = await pending;
+      expect(updated.items.single.kind, PhotoKind.still);
+      expect(old.items.single.kind, PhotoKind.live);
+      expect(bridge.edits, 1);
+      await updated.dispose();
+      await old.dispose();
+    });
+  });
+
+  testWidgets(
+      'captured items review from owned snapshot and persisted packages cannot edit',
+      (tester) async {
+    await tester.runAsync(() async {
+      await mount(tester);
+      final captured = createPhotoPickerResult([
+        PreparedPhoto(
+            selected:
+                SelectedAsset(id: 'a', name: 'a', capture: bridge.media['a']),
+            media: bridge.media['a']!)
+      ], bridge);
+      final pending = PhotoPicker.review(context, items: captured.items);
+      await settle(tester);
+      await tester.tap(find.byKey(const Key('preview-selection-done')));
+      await settle(tester);
+      final updated = await pending;
+      expect(bridge.inspections, 0,
+          reason: 'the old capture lookup may already be cleared');
+      final package =
+          await updated.persistTo(Directory('${root.path}/packages'));
+      await expectLater(
+          PhotoPicker.review(context, items: package.items),
+          throwsA(isA<PhotoKitException>().having(
+              (e) => e.code, 'code', PhotoKitErrorCode.sourceUnavailable)));
+      await updated.dispose();
+      await captured.dispose();
+    });
+  });
+}

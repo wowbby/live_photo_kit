@@ -1,0 +1,239 @@
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+/// The picker owns its surfaces. Never change the host application's theme.
+abstract final class MediaStyle {
+  static const canvas = Color(0xff111516);
+  static const surface = Color(0xff202627);
+  static const raised = Color(0xff303839);
+  static const line = Color(0xff394344);
+  static const ink = Color(0xfff3f7f6);
+  static const muted = Color(0xffb5c1bf);
+  static const accent = Color(0xff68e1ba);
+  static const onAccent = Color(0xff09251c);
+  static const warning = Color(0xffffc799);
+
+  static final primary = FilledButton.styleFrom(
+    foregroundColor: onAccent,
+    backgroundColor: accent,
+    disabledBackgroundColor: raised,
+    disabledForegroundColor: muted,
+    minimumSize: const Size(64, 42),
+    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 8),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+    textStyle: const TextStyle(
+        fontSize: 15, fontWeight: FontWeight.w600, height: 1.25),
+  );
+
+  static final theme = ThemeData(
+    useMaterial3: true,
+    brightness: Brightness.dark,
+    primaryColor: surface,
+    canvasColor: canvas,
+    scaffoldBackgroundColor: canvas,
+    cardColor: surface,
+    dividerColor: line,
+    colorScheme: const ColorScheme.dark(
+      primary: accent,
+      onPrimary: onAccent,
+      secondary: accent,
+      onSecondary: onAccent,
+      surface: canvas,
+      onSurface: ink,
+      surfaceContainer: surface,
+      surfaceContainerHighest: raised,
+      onSurfaceVariant: muted,
+      outline: muted,
+      outlineVariant: line,
+      error: warning,
+    ),
+    appBarTheme: const AppBarTheme(
+      backgroundColor: canvas,
+      foregroundColor: ink,
+      centerTitle: true,
+      elevation: 0,
+      scrolledUnderElevation: 0,
+      surfaceTintColor: Colors.transparent,
+      titleTextStyle:
+          TextStyle(color: ink, fontSize: 18, fontWeight: FontWeight.w600),
+      systemOverlayStyle: SystemUiOverlayStyle.light,
+    ),
+    filledButtonTheme: FilledButtonThemeData(style: primary),
+    bottomAppBarTheme: const BottomAppBarTheme(color: surface, elevation: 0),
+    dividerTheme: const DividerThemeData(color: line, space: 1, thickness: 1),
+    progressIndicatorTheme: const ProgressIndicatorThemeData(color: accent),
+    textButtonTheme: TextButtonThemeData(
+        style: TextButton.styleFrom(
+      foregroundColor: accent,
+      minimumSize: const Size(48, 48),
+      textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+    )),
+  );
+}
+
+/// Album and review actions move onto separate rows when their native-size
+/// controls no longer fit. The album grid also uses [heightFor] for its inset.
+class MediaActionBar extends StatelessWidget {
+  const MediaActionBar(
+      {super.key,
+      required this.leading,
+      required this.confirm,
+      required this.confirmLabel});
+  final Widget leading;
+  final Widget confirm;
+  final String confirmLabel;
+
+  static bool _stacked(BuildContext context, double width, String label) =>
+      width <
+      96 +
+          (8 + label.runes.length) * MediaQuery.textScalerOf(context).scale(15);
+
+  static double heightFor(BuildContext context, double width, String label) {
+    final line = MediaQuery.textScalerOf(context).scale(15);
+    final row = (line * 1.5 + 16).clamp(48.0, double.infinity);
+    return row * (_stacked(context, width, label) ? 2 : 1) + 8;
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      LayoutBuilder(builder: (context, bounds) {
+        final stack = _stacked(context, bounds.maxWidth, confirmLabel);
+        return Container(
+          height: heightFor(context, bounds.maxWidth, confirmLabel),
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 4),
+          decoration: const BoxDecoration(
+              color: MediaStyle.surface,
+              border:
+                  Border(top: BorderSide(color: MediaStyle.line, width: .5))),
+          child: stack
+              ? Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                      Expanded(
+                          child: Align(
+                              alignment: AlignmentDirectional.centerStart,
+                              child: leading)),
+                      Expanded(
+                          child: Align(
+                              alignment: AlignmentDirectional.centerEnd,
+                              child: confirm)),
+                    ])
+              : Row(children: [
+                  leading,
+                  const SizedBox(width: 8),
+                  Expanded(
+                      child: Align(
+                          alignment: AlignmentDirectional.centerEnd,
+                          child: confirm)),
+                ]),
+        );
+      });
+}
+
+/// Keep a short selection count visible even when the host supplies a long verb.
+class MediaConfirmLabel extends StatelessWidget {
+  const MediaConfirmLabel(this.label, this.suffix, {super.key});
+  final String label, suffix;
+
+  @override
+  Widget build(BuildContext context) {
+    final full = '$label$suffix';
+    if (suffix.isEmpty || label.runes.length <= 4) {
+      return Text(full, maxLines: 1, overflow: TextOverflow.ellipsis);
+    }
+    return LayoutBuilder(builder: (context, bounds) {
+      final painter = TextPainter(
+          text: TextSpan(text: full, style: DefaultTextStyle.of(context).style),
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+          maxLines: 1)
+        ..layout();
+      final fits = painter.width <= bounds.maxWidth;
+      painter.dispose();
+      if (fits) return Text(full, maxLines: 1);
+      return Semantics(
+          label: full,
+          excludeSemantics: true,
+          child: Row(mainAxisSize: MainAxisSize.min, children: [
+            Flexible(
+                child:
+                    Text(label, maxLines: 1, overflow: TextOverflow.ellipsis)),
+            Text(suffix, maxLines: 1),
+          ]));
+    });
+  }
+}
+
+/// A rounded inward edge keeps the middle of the thumbnail available for preview.
+class MediaSelectionCorner extends StatelessWidget {
+  const MediaSelectionCorner(
+      {super.key,
+      required this.label,
+      required this.order,
+      required this.onTap,
+      this.targetSize = 48});
+  final String label;
+  final int? order;
+  final VoidCallback onTap;
+  final double targetSize;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        container: true,
+        button: true,
+        checked: order != null,
+        label: label,
+        value: order == null ? null : '已选第 $order 项',
+        onTap: onTap,
+        child: ClipPath(
+          clipper: ShapeBorderClipper(
+              textDirection: Directionality.of(context),
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadiusDirectional.only(
+                      bottomStart: Radius.circular(targetSize)))),
+          child: Material(
+              type: MaterialType.transparency,
+              child: InkWell(
+                  onTap: onTap,
+                  excludeFromSemantics: true,
+                  child: SizedBox.square(
+                      dimension: targetSize,
+                      child: Align(
+                          alignment: AlignmentDirectional.topEnd,
+                          child: Padding(
+                              padding: const EdgeInsets.all(5),
+                              child: SelectionDot(order: order)))))),
+        ),
+      );
+}
+
+class SelectionDot extends StatelessWidget {
+  const SelectionDot({super.key, this.order, this.size = 24});
+  final int? order;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) => ExcludeSemantics(
+        child: Container(
+          width: size,
+          height: size,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: order == null ? Colors.black38 : MediaStyle.accent,
+              border: Border.all(
+                  color: order == null ? Colors.white : MediaStyle.accent,
+                  width: 1.5)),
+          child: order == null
+              ? null
+              : FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text('$order',
+                      style: const TextStyle(
+                          fontSize: 13,
+                          height: 1.15,
+                          fontWeight: FontWeight.w700,
+                          color: MediaStyle.onAccent))),
+        ),
+      );
+}

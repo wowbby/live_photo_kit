@@ -1,0 +1,803 @@
+import 'dart:async';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+
+import 'package:wechat_assets_picker/wechat_assets_picker.dart';
+
+import '../media/media_asset.dart';
+import '../media/media_bridge.dart';
+import '../api/photo_picker_options.dart';
+import 'photo_preview_screen.dart';
+import 'photo_thumbnail.dart';
+import 'captured_photo_strip.dart';
+import 'capture_photo_review.dart';
+import 'picker_route_completion.dart';
+import '../media/photo_preparation.dart';
+import 'media_style.dart';
+
+/// Keeps edits local to this picker visit. Only the final result leaves it.
+class EditableAssetPickerDelegate
+    extends DefaultAssetPickerBuilderDelegate<DefaultAssetPickerProvider>
+    with WidgetsBindingObserver {
+  EditableAssetPickerDelegate({
+    required super.provider,
+    required super.initialPermission,
+    required this.bridge,
+    required List<SelectedAsset> initialSelection,
+    this.completionLabel = '完成',
+    this.onConfirm,
+    this.enableCamera = false,
+    this.saveCapturedToAlbum = false,
+  })  : _versions = {for (final asset in initialSelection) asset.id: asset},
+        _capturedSelected = initialSelection
+            .where((a) => a.capture != null)
+            .map((a) => a.id)
+            .toSet(),
+        _selectionOrder = initialSelection.map((a) => a.id).toList(),
+        super(
+          pickerTheme: MediaStyle.theme,
+          pathNameBuilder: (album) => album.isAll ? '最近项目' : album.name,
+          textDelegate: const _CompletionTextDelegate(),
+          enableLivePhoto: true,
+        ) {
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
+    WidgetsBinding.instance.addObserver(this);
+    provider.addListener(_updatePreloads);
+    _updatePreloads();
+  }
+
+  final MediaBridge bridge;
+  final bool enableCamera, saveCapturedToAlbum;
+  bool _capturing = false;
+  bool _checkingVideo = false;
+  final Set<String> _capturedSelected;
+  final List<String> _selectionOrder;
+  List<SelectedAsset>? confirmedSelection;
+  List<SelectedAsset> get _selection {
+    final values = {
+      for (final entity in provider.selectedAssets) entity.id: assetFor(entity),
+      for (final id in _capturedSelected) id: _versions[id]!
+    };
+    _selectionOrder.removeWhere((id) => !values.containsKey(id));
+    for (final id in values.keys) {
+      if (!_selectionOrder.contains(id)) _selectionOrder.add(id);
+    }
+    return _selectionOrder.map((id) => values[id]!).toList();
+  }
+
+  final String completionLabel;
+  final Future<void> Function(List<SelectedAsset>)? onConfirm;
+  final _completion = PickerRouteCompletion<List<AssetEntity>>();
+  bool _completing = false;
+  bool get _canComplete =>
+      _selection.isNotEmpty ||
+      (onConfirm == null && provider.previousSelectedAssets.isNotEmpty);
+  String? _error;
+  final Map<String, SelectedAsset> _versions;
+  final _revision = ValueNotifier(0);
+  bool _viewing = false;
+  bool _foreground = true;
+  bool _disposed = false;
+  bool _closing = false;
+  List<String> _preloadIds = const [];
+
+  void _updatePreloads() {
+    if (_disposed) return;
+    final ids =
+        _foreground && !_closing && !_viewing && !_capturing && !_completing
+            ? provider.selectedAssets
+                .where((entity) => !assetFor(entity).displaysStatic)
+                .map((entity) => entity.id)
+                .toList()
+            : <String>[];
+    if (listEquals(ids, _preloadIds)) return;
+    _preloadIds = ids;
+    bridge.preloadSelection(ids);
+  }
+
+  void _markClosing() {
+    _closing = true;
+    _updatePreloads();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    _updatePreloads();
+  }
+
+  SelectedAsset assetFor(AssetEntity entity) {
+    final previous = _versions[entity.id];
+    final title = entity.title?.trim();
+    return SelectedAsset(
+      id: entity.id,
+      name: title != null && title.isNotEmpty
+          ? title
+          : previous?.name ?? (entity.type == AssetType.video ? '视频' : '照片'),
+      entity: entity,
+      edit: previous?.edit,
+      motionEnabled: previous?.motionEnabled ?? true,
+      staticCopy: previous?.staticCopy,
+      capture: previous?.capture,
+    );
+  }
+
+  void _remember(SelectedAsset asset) {
+    _versions[asset.id] = asset;
+    if (!_disposed) _revision.value++;
+  }
+
+  List<AssetEntity> _syncSelection(List<SelectedAsset> selection) {
+    _error = null;
+    for (final asset in selection) {
+      _versions[asset.id] = asset;
+    }
+    _capturedSelected
+      ..clear()
+      ..addAll(selection.where((a) => a.capture != null).map((a) => a.id));
+    _selectionOrder
+      ..clear()
+      ..addAll(selection.map((a) => a.id));
+    final entities = selection
+        .map((asset) => asset.entity)
+        .whereType<AssetEntity>()
+        .toList();
+    if (!_disposed) provider.selectedAssets = entities;
+    return entities;
+  }
+
+  @override
+  Future<void> viewAsset(
+          BuildContext context, int? index, AssetEntity currentAsset) =>
+      _openAsset(context, index, currentAsset);
+
+  Future<void> editSelected(BuildContext context) async {
+    if (_selection.isEmpty) return;
+    final index = _selection.indexWhere((a) => !a.isKnownVideo);
+    if (index >= 0) {
+      await _openPhotos(context, _selection, index, editOnEntry: true);
+    }
+  }
+
+  Future<void> _openAsset(
+      BuildContext context, int? index, AssetEntity currentAsset,
+      {bool editOnEntry = false}) {
+    final candidates = index == null
+        ? _selection
+        : provider.currentAssets.map(assetFor).toList();
+    return _openPhotos(context, candidates,
+        candidates.indexWhere((a) => a.id == currentAsset.id),
+        editOnEntry: editOnEntry, browseAlbum: index != null);
+  }
+
+  Future<void> _openPhotos(
+      BuildContext context, List<SelectedAsset> candidates, int initialIndex,
+      {bool editOnEntry = false, bool browseAlbum = false}) async {
+    if (_disposed || _closing || _viewing || _capturing || initialIndex < 0) {
+      return;
+    }
+    final albumRoute = ModalRoute.of(context)!;
+    final album = browseAlbum ? provider.currentPath?.path.id : null;
+    _viewing = true;
+    _updatePreloads();
+    // Start the current read in the tap handler, overlapping route construction.
+    // The preview joins the same future; this observer only consumes early errors.
+    final initialInspection = bridge.inspect(candidates[initialIndex].id);
+    initialInspection.ignore();
+    _revision.value++;
+    try {
+      final result = await Navigator.of(context).push<List<AssetEntity>>(
+        MaterialPageRoute(
+          builder: (previewContext) => PhotoPreviewScreen(
+            bridge: bridge,
+            completionLabel: completionLabel,
+            assets: candidates,
+            initialIndex: initialIndex,
+            initialInspection: initialInspection,
+            editOnEntry: editOnEntry,
+            initialSelection: _selection,
+            maxSelection: provider.maxAssets,
+            validateSelection: _validateSelection,
+            albumCount: album == null ? null : provider.totalAssetsCount,
+            loadMore: album == null
+                ? null
+                : (loaded) async {
+                    if (_disposed || provider.currentPath?.path.id != album) {
+                      return [];
+                    }
+                    if (provider.currentAssets.length <= loaded &&
+                        provider.hasMoreToLoad) {
+                      await provider.loadMoreAssets();
+                    }
+                    if (_disposed || provider.currentPath?.path.id != album) {
+                      return [];
+                    }
+                    return provider.currentAssets
+                        .skip(loaded)
+                        .map(assetFor)
+                        .toList();
+                  },
+            onEdited: bridge.options.allowEditing ? _remember : null,
+            onSelectionChanged: _syncSelection,
+            onComplete: onConfirm,
+            onConfirmed: (selection) {
+              confirmedSelection = List.of(selection);
+              if (!previewContext.mounted) return;
+              Navigator.of(previewContext).pop(_syncSelection(selection));
+            },
+          ),
+        ),
+      );
+      // Back returns to the album; only the explicit Complete action commits.
+      if (!_disposed && !_closing && result != null) {
+        _markClosing();
+        _completion.finish(albumRoute, result);
+      }
+    } finally {
+      if (!_disposed) {
+        _viewing = false;
+        _updatePreloads();
+        if (provider.mounted) _revision.value++;
+      }
+    }
+  }
+
+  Future<void> _confirm(BuildContext context) async {
+    if (_disposed ||
+        _closing ||
+        _completing ||
+        _capturing ||
+        _viewing ||
+        !_canComplete) {
+      return;
+    }
+    final albumRoute = ModalRoute.of(context)!;
+    final selection = _selection;
+    _completing = true;
+    _updatePreloads();
+    _error = null;
+    _revision.value++;
+    try {
+      await onConfirm?.call(selection);
+      confirmedSelection = List.of(selection);
+      if (!_disposed && !_closing) {
+        _markClosing();
+        _completion.finish(albumRoute, _syncSelection(selection));
+      }
+    } on PhotoPreparationCancelled {
+      // The current selection remains available for retry.
+    } catch (error) {
+      _error = describeMediaError(error);
+    } finally {
+      if (!_disposed) {
+        _completing = false;
+        _updatePreloads();
+        if (provider.mounted) _revision.value++;
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    _completion.observe(context);
+    _toolbarHeight = MediaActionBar.heightFor(
+        context, MediaQuery.sizeOf(context).width, completionLabel);
+    return AnimatedBuilder(
+      animation: Listenable.merge([_revision, bridge.preparation]),
+      builder: (context, _) => PopScope(
+        canPop: (!_completing || bridge.preparation.isCancelled) && !_capturing,
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) _markClosing();
+        },
+        child: Stack(children: [
+          AbsorbPointer(
+              absorbing: _completing || _capturing || _checkingVideo,
+              child: super.build(context)),
+          if (_checkingVideo)
+            const Align(
+                alignment: Alignment.topCenter,
+                child: LinearProgressIndicator()),
+          if (_completing || _capturing)
+            Positioned.fill(
+                child: ColoredBox(
+              color: Colors.black54,
+              child: Center(
+                  child: _capturing && !bridge.preparation.isActive
+                      ? const CircularProgressIndicator(
+                          color: MediaStyle.accent)
+                      : AnimatedBuilder(
+                          animation: bridge.preparation,
+                          builder: (context, _) =>
+                              Column(mainAxisSize: MainAxisSize.min, children: [
+                                const CircularProgressIndicator(
+                                    color: MediaStyle.accent),
+                                Text(
+                                    bridge.preparation.isActive
+                                        ? bridge.preparation.label
+                                        : '正在准备…',
+                                    style:
+                                        const TextStyle(color: Colors.white)),
+                                if (bridge.preparation.isActive)
+                                  TextButton(
+                                      onPressed: bridge.preparation.isCancelled
+                                          ? null
+                                          : bridge.preparation.cancel,
+                                      child: const Text('取消准备')),
+                              ]))),
+            )),
+        ]),
+      ),
+    );
+  }
+
+  @override
+  Widget pathEntitySelector(BuildContext context) => AnimatedBuilder(
+        animation:
+            Listenable.merge([provider, permissionNotifier, isSwitchingPath]),
+        builder: (context, _) {
+          final path = provider.currentPath?.path;
+          final limited = isPermissionLimited && provider.isAssetsEmpty;
+          final title = path == null
+              ? (isPermissionLimited
+                  ? textDelegate.changeAccessibleLimitedAssets
+                  : '相册')
+              : (isPermissionLimited && path.isAll
+                  ? textDelegate.accessiblePathName
+                  : pathNameBuilder?.call(path) ?? path.name);
+          return Center(
+              child: ConstrainedBox(
+                  constraints: BoxConstraints(
+                      maxWidth: MediaQuery.sizeOf(context).width * .65),
+                  child: TextButton(
+                    onPressed: limited
+                        ? () => PhotoManager.presentLimited()
+                        : path == null
+                            ? null
+                            : () =>
+                                isSwitchingPath.value = !isSwitchingPath.value,
+                    style: TextButton.styleFrom(
+                        foregroundColor: MediaStyle.ink,
+                        disabledForegroundColor: MediaStyle.muted,
+                        minimumSize: const Size(48, 48),
+                        padding: const EdgeInsets.symmetric(horizontal: 8),
+                        textStyle: const TextStyle(
+                            fontSize: 17, fontWeight: FontWeight.w600)),
+                    child: Row(mainAxisSize: MainAxisSize.min, children: [
+                      Flexible(
+                          child: Text(title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              semanticsLabel: path == null &&
+                                      isPermissionLimited
+                                  ? semanticsTextDelegate
+                                      .changeAccessibleLimitedAssets
+                                  : path?.isAll == true && isPermissionLimited
+                                      ? semanticsTextDelegate.accessiblePathName
+                                      : title)),
+                      if (path != null || limited) ...[
+                        const SizedBox(width: 4),
+                        Icon(
+                            isSwitchingPath.value
+                                ? Icons.keyboard_arrow_up_rounded
+                                : Icons.keyboard_arrow_down_rounded,
+                            color: MediaStyle.muted,
+                            size: 20),
+                      ],
+                    ]),
+                  )));
+        },
+      );
+
+  @override
+  Widget confirmButton(BuildContext context) => AnimatedBuilder(
+        animation: Listenable.merge([provider, _revision]),
+        builder: (context, _) => FilledButton(
+          key: const Key('album-complete'),
+          onPressed: _canComplete && !_completing && !_viewing
+              ? () => _confirm(context)
+              : null,
+          style: MediaStyle.primary,
+          child: MediaConfirmLabel(
+              completionLabel,
+              completionLabel == '发送'
+                  ? ' (${_selection.length})'
+                  : ' (${_selection.length}/${provider.maxAssets})'),
+        ),
+      );
+
+  @override
+  Widget emptyIndicator(BuildContext context) =>
+      Column(mainAxisSize: MainAxisSize.min, children: [
+        const Icon(Icons.photo_library_outlined,
+            color: MediaStyle.muted, size: 36),
+        const SizedBox(height: 12),
+        super.emptyIndicator(context),
+      ]);
+
+  @override
+  Widget loadingIndicator(BuildContext context) {
+    if (!provider.isAssetsEmpty ||
+        provider.hasAssetsToDisplay ||
+        (!enableCamera && !_versions.values.any((a) => a.capture != null))) {
+      return super.loadingIndicator(context);
+    }
+    return Column(children: [
+      Expanded(child: super.loadingIndicator(context)),
+      bottomActionBar(context),
+    ]);
+  }
+
+  double _toolbarHeight = 56;
+  @override
+  double get bottomActionBarHeight => _toolbarHeight;
+
+  @override
+  double get bottomSectionHeight =>
+      super.bottomSectionHeight +
+      (_versions.values.any((a) => a.capture != null)
+          ? CapturedPhotoStrip.stripHeight
+          : enableCamera
+              ? 48
+              : 0);
+
+  @override
+  Widget bottomActionBar(BuildContext context) => Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (enableCamera || _versions.values.any((a) => a.capture != null))
+            AnimatedBuilder(
+                animation: Listenable.merge([provider, _revision]),
+                builder: (context, _) => CapturedPhotoStrip(
+                      showCamera: enableCamera,
+                      captureMode: bridge.options.captureMode,
+                      captures: _versions.values
+                          .where((a) => a.capture != null)
+                          .toList(),
+                      selectedIds: _selection.map((a) => a.id).toSet(),
+                      canCapture: !_capturing &&
+                          !_viewing &&
+                          !_completing &&
+                          _selection.length < provider.maxAssets,
+                      onCapture: () => _capture(context),
+                      onPreview: (asset) => _openPhotos(
+                          context,
+                          _versions.values
+                              .where((a) => a.capture != null)
+                              .toList(),
+                          _versions.values
+                              .where((a) => a.capture != null)
+                              .toList()
+                              .indexWhere((a) => a.id == asset.id)),
+                      onToggle: (asset) {
+                        if (_viewing || _capturing || _completing || _closing) {
+                          return;
+                        }
+                        if (_capturedSelected.contains(asset.id)) {
+                          _capturedSelected.remove(asset.id);
+                        } else if (provider.maxAssets == 1 ||
+                            _selection.length < provider.maxAssets) {
+                          if (provider.maxAssets == 1) _syncSelection([]);
+                          _capturedSelected.add(asset.id);
+                        } else {
+                          _error = '最多选择 ${provider.maxAssets} 张照片。';
+                          _revision.value++;
+                          return;
+                        }
+                        _error = null;
+                        _revision.value++;
+                      },
+                    )),
+          if (_error != null)
+            Padding(
+              padding: const EdgeInsets.all(12),
+              child: Text(_error!,
+                  style: const TextStyle(color: MediaStyle.warning)),
+            ),
+          if (isPermissionLimited) accessLimitedBottomTip(context),
+          ColoredBox(
+              color: MediaStyle.surface,
+              child: Padding(
+                  padding: EdgeInsets.only(
+                      bottom: MediaQuery.paddingOf(context).bottom),
+                  child: MediaActionBar(
+                      leading: previewButton(context),
+                      confirm: confirmButton(context),
+                      confirmLabel: completionLabel))),
+        ],
+      );
+
+  @override
+  Widget previewButton(BuildContext context) => Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          AnimatedBuilder(
+              animation: Listenable.merge([provider, _revision]),
+              builder: (context, _) => TextButton(
+                    key: const Key('album-preview'),
+                    onPressed: _selection.isNotEmpty && !_viewing
+                        ? () => _openPhotos(context, _selection, 0)
+                        : null,
+                    style: _bottomTextButtonStyle,
+                    child: Text(_selection.isEmpty
+                        ? '预览'
+                        : '预览 (${_selection.length})'),
+                  )),
+          const SizedBox(width: 12),
+          if (bridge.options.allowEditing &&
+              (bridge.options.albumMode != PhotoMediaMode.videoOnly ||
+                  _selection.any((asset) => !asset.isKnownVideo)))
+            editButton(context),
+        ],
+      );
+
+  Widget editButton(BuildContext context) => AnimatedBuilder(
+        animation: Listenable.merge([provider, _revision]),
+        builder: (context, _) => TextButton(
+          key: const Key('album-edit'),
+          onPressed: _selection.any((a) => !a.isKnownVideo) && !_viewing
+              ? () => editSelected(context)
+              : null,
+          style: _bottomTextButtonStyle,
+          child: const Text('编辑'),
+        ),
+      );
+
+  ButtonStyle get _bottomTextButtonStyle => TextButton.styleFrom(
+        foregroundColor: Colors.white,
+        disabledForegroundColor: Colors.white38,
+        padding: const EdgeInsets.symmetric(horizontal: 8),
+        minimumSize: const Size(48, 48),
+        textStyle: const TextStyle(fontSize: 15, fontWeight: FontWeight.w500),
+      );
+
+  @override
+  Widget imageAndVideoItemBuilder(
+      BuildContext context, int index, AssetEntity asset) {
+    return ValueListenableBuilder<int>(
+      valueListenable: _revision,
+      builder: (context, _, __) {
+        final selected = assetFor(asset);
+        if (!selected.displaysStatic) {
+          final thumbnail =
+              super.imageAndVideoItemBuilder(context, index, asset);
+          if (bridge.platform != 'android' || asset.isLivePhoto) {
+            return thumbnail;
+          }
+          return ValueListenableBuilder<Set<String>>(
+            valueListenable: bridge.motionPhotoIds,
+            child: thumbnail,
+            builder: (context, ids, child) =>
+                Stack(fit: StackFit.expand, children: [
+              child!,
+              if (ids.contains(asset.id))
+                KeyedSubtree(
+                    key: ValueKey('album-motion-${asset.id}'),
+                    child: buildLivePhotoIndicator(context, asset)),
+            ]),
+          );
+        }
+        return Stack(fit: StackFit.expand, children: [
+          PhotoThumbnail(selected: selected),
+          Positioned(
+            left: 4,
+            bottom: 4,
+            child: DecoratedBox(
+              decoration: BoxDecoration(
+                  color: Colors.black54,
+                  borderRadius: BorderRadius.circular(3)),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                child: Text(selected.edit != null ? '已编辑' : '静态',
+                    style: const TextStyle(color: Colors.white, fontSize: 11)),
+              ),
+            ),
+          ),
+        ]);
+      },
+    );
+  }
+
+  @override
+  Widget itemBannedIndicator(BuildContext context, AssetEntity asset) =>
+      provider.maxAssets == 1
+          ? const SizedBox.shrink()
+          : IgnorePointer(child: super.itemBannedIndicator(context, asset));
+
+  @override
+  Widget selectIndicator(BuildContext context, int index, AssetEntity asset) {
+    // A rounded inner corner leaves the centre free for preview while the
+    // selection target still spans 48 logical pixels on narrow phones.
+    final cellWidth =
+        (MediaQuery.sizeOf(context).width - (gridCount - 1) * itemSpacing) /
+            gridCount;
+    final targetSize = (cellWidth * .65).clamp(0.0, 48.0);
+    return PositionedDirectional(
+      top: 0,
+      end: 0,
+      child: AnimatedBuilder(
+        animation: Listenable.merge([provider, _revision]),
+        builder: (context, _) {
+          final selected = provider.selectedAssets.contains(asset);
+          return MediaSelectionCorner(
+            key: ValueKey('album-select-${asset.id}'),
+            label:
+                '${selected ? '取消选择' : '选择'}${asset.type == AssetType.video ? '视频' : '照片'}',
+            order: selected
+                ? _selection.indexWhere((item) => item.id == asset.id) + 1
+                : null,
+            targetSize: targetSize,
+            onTap: () => selectAsset(context, asset, index, selected),
+          );
+        },
+      ),
+    );
+  }
+
+  @override
+  Widget selectedBackdrop(BuildContext context, int index, AssetEntity asset) =>
+      Positioned.fill(
+        child: GestureDetector(
+          excludeFromSemantics: true,
+          behavior: HitTestBehavior.opaque,
+          onTap: () => viewAsset(context, index, asset),
+          child: AnimatedBuilder(
+            animation: provider,
+            builder: (context, _) {
+              final selected = provider.selectedAssets.contains(asset);
+              return DecoratedBox(
+                  decoration: BoxDecoration(
+                color: selected ? Colors.black26 : Colors.transparent,
+                border: selected
+                    ? Border.all(color: MediaStyle.accent, width: 2)
+                    : null,
+              ));
+            },
+          ),
+        ),
+      );
+
+  @override
+  Widget assetGridItemSemanticsBuilder(
+      BuildContext context,
+      int index,
+      AssetEntity asset,
+      Widget child,
+      List<SpecialItemFinalized> specialItemsFinalized) {
+    return ValueListenableBuilder<bool>(
+      valueListenable: isSwitchingPath,
+      builder: (context, switching, _) => AnimatedBuilder(
+        animation: provider,
+        builder: (context, _) => Semantics(
+          key: ValueKey('${asset.id}-semantics'),
+          container: true,
+          explicitChildNodes: true,
+          image: true,
+          hidden: switching,
+          selected: provider.selectedAssets.contains(asset),
+          label:
+              '${asset.type == AssetType.video ? '视频' : '照片'} ${assetGridItemSemanticIndex(index, specialItemsFinalized)}，${assetFor(asset).name}',
+          onTapHint: asset.type == AssetType.video ? '预览视频' : '预览照片',
+          onTap: () => viewAsset(context, index, asset),
+          child: child,
+        ),
+      ),
+    );
+  }
+
+  Future<void>? _validateSelection(SelectedAsset asset,
+      [Future<MediaAsset>? inspection]) {
+    if (asset.capture != null ||
+        asset.entity?.type != AssetType.video ||
+        bridge.platform != 'ios' ||
+        bridge.options.maxVideoBytes == null) {
+      return null;
+    }
+    return _checkVideo(inspection ?? bridge.inspect(asset.id));
+  }
+
+  Future<void> _checkVideo(Future<MediaAsset> inspection) async {
+    final media = await inspection;
+    final original =
+        media.resources.singleWhere((r) => r.path == media.videoPath);
+    final problem = albumVideoLimitError(bridge.options,
+        bytes: original.bytes,
+        durationMs: (media.metadata['videoDurationMs'] as num?)?.toInt());
+    if (problem != null) {
+      throw PlatformException(code: 'invalid_argument', message: problem);
+    }
+  }
+
+  @override
+  Future<void> selectAsset(
+      BuildContext context, AssetEntity asset, int index, bool selected) async {
+    if (_viewing || _capturing || _completing || _checkingVideo) return;
+    _error = null;
+    if (!selected &&
+        provider.maxAssets != 1 &&
+        _selection.length >= provider.maxAssets) {
+      _error = '最多选择 ${provider.maxAssets} 张照片。';
+      _revision.value++;
+      return;
+    }
+    final check = selected ? null : _validateSelection(assetFor(asset));
+    if (check != null) {
+      _checkingVideo = true;
+      _revision.value++;
+      try {
+        await check;
+      } catch (error) {
+        _error = describeMediaError(error);
+        return;
+      } finally {
+        _checkingVideo = false;
+        if (!_disposed) _revision.value++;
+      }
+      if (_disposed || _closing || !context.mounted) return;
+    }
+    if (selected) {
+      provider.unSelectAsset(asset);
+    } else if (provider.maxAssets == 1) {
+      _syncSelection([assetFor(asset)]);
+    } else {
+      provider.selectAsset(asset);
+    }
+    _revision.value++;
+  }
+
+  Future<void> _capture(BuildContext context) async {
+    if (_capturing ||
+        _viewing ||
+        _completing ||
+        _selection.length >= provider.maxAssets) {
+      return;
+    }
+    final albumRoute = ModalRoute.of(context)!;
+    _capturing = true;
+    _error = null;
+    _updatePreloads();
+    _revision.value++;
+    try {
+      final selection = await captureAndReviewPhotos(
+          albumRoute.subtreeContext ?? context,
+          bridge: bridge,
+          initialSelection: _selection,
+          maxSelection: provider.maxAssets,
+          completionLabel: completionLabel,
+          saveToAlbum: saveCapturedToAlbum,
+          onConfirm: onConfirm);
+      if (_disposed || _closing || selection == null) {
+        return;
+      }
+      confirmedSelection = List.of(selection);
+      _markClosing();
+      _completion.finish(albumRoute, _syncSelection(selection));
+    } catch (error) {
+      if (!_disposed) _error = describeMediaError(error);
+    } finally {
+      if (!_disposed) {
+        _capturing = false;
+        _updatePreloads();
+        _revision.value++;
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    WidgetsBinding.instance.removeObserver(this);
+    provider.removeListener(_updatePreloads);
+    bridge.preloadSelection(const []);
+    _revision.dispose();
+    super.dispose();
+  }
+}
+
+class _CompletionTextDelegate extends AssetPickerTextDelegate {
+  const _CompletionTextDelegate();
+  @override
+  String get confirm => '完成';
+}

@@ -1,0 +1,6 @@
+.dart_tool/
+.flutter-plugins*
+build/
+artifacts/
+pubspec.lock
+.DS_Store

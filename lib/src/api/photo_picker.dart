@@ -1,0 +1,507 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
+
+import '../media/edit_draft_store.dart';
+import '../media/media_asset.dart';
+import '../media/media_bridge.dart';
+import '../media/portable_preview_bridge.dart';
+import '../media/photo_preparation.dart';
+import '../media/photo_submission.dart';
+import '../media/photo_submission_service.dart';
+import '../media/verified_file_copy.dart';
+import '../ui/photo_preview_screen.dart';
+import '../ui/capture_photo_review.dart';
+
+import 'photo_picker_options.dart';
+export 'photo_picker_options.dart';
+
+part 'photo_models.dart';
+part 'photo_package.dart';
+part 'photo_error.dart';
+part 'photo_draft_lifetime.dart';
+part 'photo_pending_cleanup.dart';
+part 'photo_preview.dart';
+part 'photo_review.dart';
+part 'photo_compatibility.dart';
+
+/// One complete picker visit, including preview, editing and preparation.
+/// Confirmation errors stay in the picker; cancellation leaves previous items untouched.
+class PhotoPicker {
+  PhotoPicker._();
+  static final _bridge = MediaBridge();
+
+  /// [validateSelection] can reject prepared files before the picker closes.
+  /// Files are borrowed for the callback duration. Throw to allow reselection.
+  static Future<PhotoPickerResult> open(BuildContext context,
+          {PhotoPickerOptions options = const PhotoPickerOptions(),
+          List<PhotoItem> initialSelection = const [],
+          Future<void> Function(List<PhotoItem>)? validateSelection}) =>
+      openPhotoPicker(context,
+          bridge: _bridge,
+          options: options,
+          initialSelection: initialSelection,
+          validateSelection: validateSelection);
+
+  /// Review an active picker result without reopening the album. Edits and
+  /// selection changes publish only on confirmation; cancellation keeps the
+  /// input unchanged. Dispose either result independently when finished.
+  static Future<PhotoPickerResult> review(BuildContext context,
+          {required List<PhotoItem> items,
+          int initialIndex = 0,
+          String confirmText = '完成'}) =>
+      _reviewPhotos(context,
+          items: items, initialIndex: initialIndex, confirmText: confirmText);
+
+  /// Low-level system capture without app preview. Use captureAndReview for
+  /// the camera → editable preview → cancel/confirm flow. Cancellation is explicit.
+  /// The result owns a managed draft; persistTo/dispose follow the picker contract.
+  static Future<PhotoPickerResult> capture(
+          {bool saveToAlbum = false,
+          PhotoMediaMode captureMode = PhotoMediaMode.photoOnly,
+          Duration maxRecordingDuration = const Duration(minutes: 1)}) =>
+      capturePhotoResult(_bridge,
+          saveToAlbum: saveToAlbum,
+          captureMode: captureMode,
+          maxRecordingDuration: maxRecordingDuration);
+
+  /// Opens the camera directly. A video replays in the viewfinder until
+  /// accepted or retaken. Exiting the camera returns a cancelled result.
+  /// Photos open the editable preview after capture.
+  static Future<PhotoPickerResult> captureAndReview(BuildContext context,
+          {bool saveToAlbum = false,
+          String confirmText = '完成',
+          bool allowEditing = true,
+          Future<void> Function(List<PhotoItem>)? validateSelection,
+          PhotoMediaMode captureMode = PhotoMediaMode.photoOnly,
+          Duration maxRecordingDuration = const Duration(minutes: 1)}) =>
+      openPhotoPicker(context,
+          bridge: _bridge,
+          cameraOnly: true,
+          validateSelection: validateSelection,
+          options: PhotoPickerOptions(
+              maxCount: 1,
+              allowEditing: allowEditing,
+              captureMode: captureMode,
+              maxRecordingDuration: maxRecordingDuration,
+              confirmText: confirmText,
+              saveCapturedToAlbum: saveToAlbum));
+
+  /// Reclaim only expired, inactive, ownership-marked temporary edit sessions.
+  /// Original media, durable packages and unmarked legacy edits are excluded.
+  static Future<int> cleanupDrafts(
+      {Duration maxAge = const Duration(days: 7)}) async {
+    if (maxAge.isNegative) {
+      throw const PhotoKitException(
+          PhotoKitErrorCode.invalidArgument, '草稿保留时间不能为负数。');
+    }
+    try {
+      final root = await storageDirectory();
+      return await EditDraftStore(
+              Directory(p.join(root.path, '.photo_kit_drafts')))
+          .cleanup(maxAge: maxAge);
+    } catch (error) {
+      throw _kitError(error, fallback: PhotoKitErrorCode.storageFailure);
+    }
+  }
+
+  /// An app-private persistent directory. The caller owns persisted packages
+  /// and decides when to delete them. This directory is not the system album.
+  static Future<Directory> storageDirectory() async {
+    try {
+      return await _bridge.exportDirectory();
+    } catch (error) {
+      throw _kitError(error, fallback: PhotoKitErrorCode.storageFailure);
+    }
+  }
+}
+
+Future<PhotoPickerResult> capturePhotoResult(MediaBridge bridge,
+    {bool saveToAlbum = false,
+    PhotoMediaMode captureMode = PhotoMediaMode.photoOnly,
+    Duration maxRecordingDuration = const Duration(minutes: 1)}) async {
+  final options = PhotoPickerOptions(
+      captureMode: captureMode, maxRecordingDuration: maxRecordingDuration);
+  _validateOptions(options);
+  EditDraftSession? session;
+  PhotoPickerResult? result;
+  try {
+    final root = await bridge.exportDirectory();
+    session =
+        await EditDraftStore(Directory(p.join(root.path, '.photo_kit_drafts')))
+            .createSession();
+    final owner = session;
+    return await bridge.withEditDirectory(owner.directory, () async {
+      final selected = await bridge.capturePhoto(saveToAlbum: saveToAlbum);
+      if (selected == null) return const PhotoPickerResult.cancelled();
+      result = createPhotoPickerResult(
+          [PreparedPhoto(selected: selected, media: selected.capture!)], bridge,
+          drafts: {owner});
+      await _validatePreparedResult(result!);
+      return result!;
+    }, options: options);
+  } catch (error) {
+    await result?.dispose();
+    throw _kitError(error);
+  } finally {
+    await session?.release();
+  }
+}
+
+void _validateOptions(PhotoPickerOptions options) {
+  if (options.maxCount < 1 ||
+      options.maxCount > 9 ||
+      options.confirmText.trim().isEmpty) {
+    throw const PhotoKitException(
+        PhotoKitErrorCode.invalidArgument, '选择数量必须为 1 到 9，确认文案不能为空。');
+  }
+  if ((options.maxVideoBytes != null && options.maxVideoBytes! <= 0) ||
+      (options.maxVideoDuration != null &&
+          options.maxVideoDuration!.inMilliseconds < 1) ||
+      options.maxRecordingDuration.inMilliseconds < 1 ||
+      options.maxRecordingDuration.inMilliseconds > 0x7fffffff) {
+    throw const PhotoKitException(PhotoKitErrorCode.invalidArgument,
+        '视频大小和时长限制须为正值，录制时限须在 1 至 2147483647 毫秒内。');
+  }
+}
+
+/// Internal injection point; business callers use PhotoPicker.open.
+Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
+    {required MediaBridge bridge,
+    PhotoPickerOptions options = const PhotoPickerOptions(),
+    List<PhotoItem> initialSelection = const [],
+    int? reviewInitialIndex,
+    Future<void> Function(List<PhotoItem>)? validateSelection,
+    bool cameraOnly = false}) async {
+  final borrowed = <_DraftBorrow>[];
+  EditDraftSession? session;
+  PhotoPickerResult? prepared;
+  PhotoPickerResult? output;
+  try {
+    _validateOptions(options);
+    if (initialSelection.length > options.maxCount) {
+      throw const PhotoKitException(
+          PhotoKitErrorCode.invalidArgument, '已有选择超过本次上限。');
+    }
+    // Borrow synchronously before any I/O, so disposing the old result while
+    // this picker is opening cannot delete inherited edits.
+    final owners = initialSelection
+        .map((item) => item._lifetime)
+        .whereType<_ResultLifetime>()
+        .toSet();
+    for (final owner in owners) {
+      borrowed.add(owner.borrow());
+    }
+    final selected = <SelectedAsset>[];
+    for (final item in initialSelection) {
+      if (item._selected == null) {
+        throw PhotoKitException(
+            PhotoKitErrorCode.sourceUnavailable, '持久化照片包可用于展示和上传；重新编辑需从相册重新选择。',
+            assetId: item.sourceId);
+      }
+      if (reviewInitialIndex == null) {
+        if (item.captureInfo == null) {
+          _validateAlbumItem(item, options);
+        } else {
+          final video = item.kind == PhotoKind.video;
+          if (!options.albumMode.allows(video: video) &&
+              !(options.enableCamera &&
+                  options.captureMode.allows(video: video))) {
+            throw PhotoKitException(
+                PhotoKitErrorCode.invalidArgument, '已有拍摄项不符合本次媒体类型。',
+                assetId: item.sourceId);
+          }
+        }
+      }
+      selected.add(item._selected);
+    }
+    final root = await bridge.exportDirectory();
+    final store =
+        EditDraftStore(Directory(p.join(root.path, '.photo_kit_drafts')));
+    // Housekeeping failure must not block access to the user's photos. The
+    // explicit cleanupDrafts API remains available to report storage failures.
+    try {
+      await store.cleanup();
+    } catch (_) {/* retry on the next visit */}
+    session = await store.createSession();
+    final activeSession = session;
+    final candidates = <EditDraftSession>{
+      activeSession,
+      for (final item in initialSelection) ...item._drafts
+    };
+    final operationBridge = reviewInitialIndex == null
+        ? bridge
+        : _ReviewMediaBridge(bridge, {
+            for (final item in selected)
+              if (item.capture != null) item.id: item.capture!,
+          });
+    final service = PhotoSubmissionService();
+    Future<void> prepareConfirmation(List<SelectedAsset> assets) async {
+      PhotoPickerResult? candidate;
+      final originals = _OriginalSnapshots();
+      try {
+        final photos = await service.prepare(assets,
+            bridge: operationBridge,
+            onProgress: bridge.preparation.advance,
+            checkCancelled: bridge.preparation.checkCancelled);
+        final protected = await originals.protect(photos, bridge);
+        candidate =
+            createPhotoPickerResult(protected, bridge, drafts: candidates);
+        candidate._lifetime!.originals = originals;
+        if (reviewInitialIndex == null) {
+          for (final item
+              in candidate.items.where((i) => i.captureInfo == null)) {
+            _validateAlbumItem(item, options);
+          }
+        }
+        await _validatePreparedResult(candidate);
+        bridge.preparation.checkCancelled();
+        await validateSelection?.call(candidate.items);
+        bridge.preparation.checkCancelled();
+        await prepared?.dispose();
+        prepared = candidate;
+      } catch (error) {
+        if (candidate == null) {
+          await originals.release();
+        } else {
+          await candidate._lifetime!.releaseQuietly();
+        }
+        if (error is PhotoPreparationCancelled) rethrow;
+        throw _kitError(error, fallback: PhotoKitErrorCode.preparationFailed);
+      }
+    }
+
+    Future<void>? confirming;
+    var closing = false;
+    Future<void> confirm(List<SelectedAsset> assets) async {
+      if (closing || confirming != null) {
+        throw const PhotoKitException(
+            PhotoKitErrorCode.busy, '照片选择流程已关闭或正在准备。');
+      }
+      bridge.preparation.begin(assets.length);
+      final operation = prepareConfirmation(assets);
+      confirming = operation;
+      try {
+        await operation;
+      } finally {
+        confirming = null;
+        bridge.preparation.finish();
+      }
+    }
+
+    return await bridge.withEditDirectory(activeSession.directory, () async {
+      try {
+        if (!context.mounted) return const PhotoPickerResult.cancelled();
+        final route = cameraOnly
+            ? captureAndReviewPhotos(context,
+                bridge: operationBridge,
+                initialSelection: selected,
+                maxSelection: options.maxCount,
+                completionLabel: options.confirmText,
+                saveToAlbum: options.saveCapturedToAlbum,
+                onConfirm: confirm)
+            : reviewInitialIndex == null
+                ? bridge.pick(context, selected,
+                    maxAssets: options.maxCount,
+                    completionLabel: options.confirmText,
+                    enableCamera: options.enableCamera,
+                    saveCapturedToAlbum: options.saveCapturedToAlbum,
+                    onConfirm: confirm)
+                : _openReviewRoute(context,
+                    bridge: operationBridge,
+                    selected: selected,
+                    initialIndex: reviewInitialIndex,
+                    completionLabel: options.confirmText,
+                    onConfirm: confirm);
+        final result = await route;
+        if (result == null) return const PhotoPickerResult.cancelled();
+        if (prepared == null) await confirm(result);
+        // Prune only this visit. Previous results retain their complete snapshots.
+        final keep = <String>{
+          for (final item in prepared!.items) ..._editPaths(item._selected!)
+        };
+        try {
+          await activeSession.prune(keep);
+        } on FileSystemException {
+          // Enumeration can fail too. Keep the validated selection; session
+          // ownership still protects its files and later cleanup can retry.
+        }
+        output = prepared;
+        return output!;
+      } finally {
+        closing = true;
+        // A host can remove the route even while confirmation is preparing files.
+        // Keep its directory and owners until that work settles, then outer
+        // cleanup releases any result produced after cancellation.
+        try {
+          await confirming;
+        } catch (_) {/* the confirmation caller owns the error */}
+      }
+    }, options: options);
+  } catch (error) {
+    throw _kitError(error);
+  } finally {
+    if (!identical(prepared, output)) {
+      await prepared?._lifetime?.releaseQuietly();
+    }
+    if (session != null) {
+      try {
+        await session.release();
+      } catch (_) {/* inactive marker is retried by cleanup */}
+    }
+    for (final lease in borrowed) {
+      await lease.releaseQuietly();
+    }
+  }
+}
+
+void _validateAlbumItem(PhotoItem item, PhotoPickerOptions options) {
+  final video = item.kind == PhotoKind.video;
+  String? error;
+  if (!options.albumMode.allows(video: video)) {
+    error = '该媒体类型不在本次相册选择范围内。';
+  } else if (video) {
+    error = albumVideoLimitError(options,
+        bytes: item.deliveryFiles.single.bytes,
+        durationMs: item.videoInfo?.durationMs);
+  }
+  if (error != null) {
+    throw PhotoKitException(
+        PhotoKitErrorCode.invalidArgument, '${item.name}：$error',
+        assetId: item.sourceId);
+  }
+}
+
+Iterable<String> _editPaths(SelectedAsset asset) sync* {
+  if (asset.capture?.videoPath != null) yield asset.capture!.videoPath!;
+  if (asset.capture?.stillPath != null) yield asset.capture!.stillPath!;
+  if (asset.edit != null) yield asset.edit!.path;
+  if (asset.staticCopy != null) yield asset.staticCopy!.path;
+}
+
+/// Internal conversion boundary. No platform asset/entity escapes the public API.
+PhotoPickerResult createPhotoPickerResult(
+    List<PreparedPhoto> photos, MediaBridge bridge,
+    {Set<EditDraftSession> drafts = const {}}) {
+  if (photos.isEmpty || photos.length > 9) {
+    throw const PhotoKitException(
+        PhotoKitErrorCode.invalidArgument, '可交付照片数量必须为 1 到 9。');
+  }
+  final items = photos.map((photo) {
+    final media = photo.media;
+    final selected = photo.selected;
+    final available = media.status != 'unavailable';
+    final originals = available
+        ? media.resources.where((r) => r.isOriginal).map(_fromResource).toList()
+        : <PhotoFile>[];
+    final copy = selected.displayedCopy;
+    if (media.isVideo && selected.displaysStatic) {
+      throw PhotoKitException(
+          PhotoKitErrorCode.sourceUnavailable, '视频不能作为已编辑的静态照片交付，请重新选择。',
+          assetId: selected.id);
+    }
+    final List<PhotoFile> delivery;
+    final PhotoFile preview;
+    if (copy != null) {
+      preview = PhotoFile._(
+          path: copy.path,
+          name: p.basename(copy.path),
+          role: PhotoFileRole.image,
+          mimeType: 'image/png',
+          bytes: copy.bytes,
+          isOriginal: false);
+      delivery = [preview];
+    } else if (media.isVideo && media.canExportOriginals) {
+      delivery = [
+        _fromResource(
+            media.resources.singleWhere((r) => r.path == media.videoPath))
+      ];
+      preview = _fromResource(
+          media.resources.singleWhere((r) => r.path == media.stillPath));
+    } else {
+      if (selected.displaysStatic || !media.canExportOriginals) {
+        throw PhotoKitException(
+            PhotoKitErrorCode.incompleteResource, '原始资源不完整，不能交付。',
+            assetId: selected.id, retryable: true);
+      }
+      final primary = media.resources.where((r) =>
+          r.role != 'originalContainer' &&
+          (r.path == media.stillPath ||
+              (media.isMotion && r.path == media.videoPath)));
+      delivery = primary.map(_fromResource).toList();
+      final previews = media.resources.where((r) => r.path == media.stillPath);
+      if (delivery.isEmpty ||
+          previews.isEmpty ||
+          (media.isMotion && delivery.length < 2)) {
+        throw PhotoKitException(
+            PhotoKitErrorCode.incompleteResource, '缺少可交付的主图或配对视频。',
+            assetId: selected.id, retryable: true);
+      }
+      preview = _fromResource(previews.first);
+    }
+    return PhotoItem._(
+        sourceId: selected.id,
+        name: _safeName(selected.name),
+        sourceFormat: switch (media.format) {
+          'still' => PhotoSourceFormat.still,
+          'video' => PhotoSourceFormat.video,
+          'livePhoto' => PhotoSourceFormat.appleLivePhoto,
+          'motionPhoto' => PhotoSourceFormat.androidMotionPhoto,
+          'movingPhoto' => PhotoSourceFormat.ohosMovingPhoto,
+          _ => PhotoSourceFormat.unknown
+        },
+        kind: media.isVideo
+            ? PhotoKind.video
+            : copy != null || !media.isMotion
+                ? PhotoKind.still
+                : PhotoKind.live,
+        isEdited: selected.edit != null,
+        isTemporary: true,
+        videoInfoVerified: true,
+        captureInfo: selected.capture == null
+            ? null
+            : PhotoCaptureInfo(
+                saveRequested:
+                    selected.capture!.metadata['albumSaveRequested'] == true,
+                savedToAlbum: selected.capture!.metadata['albumSaved'] == true,
+                saveError:
+                    selected.capture!.metadata['albumSaveError'] as String?),
+        videoInfo: copy == null && (media.isMotion || media.isVideo)
+            ? PhotoVideoInfo.fromMetadata(media.metadata,
+                mimeType: delivery
+                    .where((f) => f.role == PhotoFileRole.video)
+                    .firstOrNull
+                    ?.mimeType)
+            : null,
+        deliveryFiles: delivery,
+        originalFiles: originals,
+        previewFile: preview,
+        selected: selected,
+        drafts: drafts
+            .where((session) => _editPaths(selected).any((path) => p.isWithin(
+                p.absolute(session.directory.path), p.absolute(path))))
+            .toSet(),
+        media: media,
+        bridge: bridge);
+  }).toList();
+  return PhotoPickerResult._(items);
+}
+
+PhotoFile _fromResource(MediaResource r) => PhotoFile._(
+    path: r.path,
+    name: _safeName(r.name),
+    role: r.role == 'originalContainer'
+        ? PhotoFileRole.container
+        : r.mimeType.startsWith('image/')
+            ? PhotoFileRole.image
+            : r.mimeType.startsWith('video/')
+                ? PhotoFileRole.video
+                : PhotoFileRole.other,
+    mimeType: r.mimeType,
+    bytes: r.bytes,
+    isOriginal: r.isOriginal);

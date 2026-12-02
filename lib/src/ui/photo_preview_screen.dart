@@ -1,0 +1,1191 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+
+import '../media/media_asset.dart';
+import '../media/media_bridge.dart';
+import '../media/photo_edit.dart';
+import '../media/photo_preparation.dart';
+import 'photo_editor_screen.dart';
+import 'photo_thumbnail.dart';
+import 'resource_screen.dart';
+import 'recorded_video_preview.dart';
+import 'media_style.dart';
+
+class PhotoPreviewScreen extends StatefulWidget {
+  const PhotoPreviewScreen({
+    super.key,
+    required this.bridge,
+    required this.assets,
+    this.initialIndex = 0,
+    this.initialInspection,
+    this.onRemove,
+    this.onEdited,
+    this.onSelectionChanged,
+    this.initialSelection,
+    this.maxSelection = 9,
+    this.validateSelection,
+    this.albumCount,
+    this.loadMore,
+    this.onComplete,
+    this.onConfirmed,
+    this.completionLabel = '完成',
+    this.autoPlayOnEntry = true,
+    this.editOnEntry = false,
+    this.showResourceDetails = true,
+    this.initialNotice,
+    this.recordedVideoId,
+  })  : assert(assets.length > 0),
+        assert(maxSelection >= 0);
+
+  final MediaBridge bridge;
+  final List<SelectedAsset> assets;
+  final int initialIndex;
+  final Future<MediaAsset>? initialInspection;
+  final ValueChanged<String>? onRemove;
+  final ValueChanged<SelectedAsset>? onEdited;
+  final ValueChanged<List<SelectedAsset>>? onSelectionChanged;
+  final List<SelectedAsset>? initialSelection;
+  final int maxSelection;
+  final Future<void>? Function(SelectedAsset, Future<MediaAsset>?)?
+      validateSelection;
+  final int? albumCount;
+  final Future<List<SelectedAsset>> Function(int loaded)? loadMore;
+  final FutureOr<void> Function(List<SelectedAsset>)? onComplete;
+
+  /// Commits the prepared selection once this route is visible again.
+  final ValueChanged<List<SelectedAsset>>? onConfirmed;
+  final String completionLabel;
+  final bool autoPlayOnEntry;
+  final bool editOnEntry;
+  final bool showResourceDetails;
+  final String? initialNotice;
+
+  /// Only the video just produced by this camera visit gets immediate replay.
+  final String? recordedVideoId;
+
+  @override
+  State<PhotoPreviewScreen> createState() => _PhotoPreviewScreenState();
+}
+
+/// Avoid a bright one-frame flash for cache hits, while keeping slow reads visible.
+class _DelayedPreviewProgress extends StatefulWidget {
+  const _DelayedPreviewProgress();
+
+  @override
+  State<_DelayedPreviewProgress> createState() =>
+      _DelayedPreviewProgressState();
+}
+
+class _DelayedPreviewProgressState extends State<_DelayedPreviewProgress> {
+  Timer? _timer;
+  bool _visible = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _timer = Timer(const Duration(milliseconds: 200), () {
+      if (mounted) setState(() => _visible = true);
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) =>
+      _visible ? const LinearProgressIndicator() : const SizedBox.shrink();
+}
+
+class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
+    with WidgetsBindingObserver {
+  // Insertion order is selection order, including items from other albums.
+  // Candidates are independent so deselecting never removes a preview page.
+  late final _selection = <String, SelectedAsset>{
+    for (final asset in widget.initialSelection ?? widget.assets)
+      asset.id: asset,
+  };
+  late final List<SelectedAsset> _assets = [
+    ...widget.assets.map((asset) => _selection[asset.id] ?? asset),
+    ..._selection.values.where((selected) =>
+        !widget.assets.any((candidate) => candidate.id == selected.id)),
+  ];
+  late int _index = widget.initialIndex.clamp(0, _assets.length - 1);
+  late PageController _pages =
+      PageController(initialPage: _index, keepPage: false);
+  late final _albumIds = widget.assets.map((item) => item.id).toSet();
+  late int _albumOffset = widget.assets.length;
+  late int _albumEnd = widget.assets.length;
+  bool _loadingPage = false;
+  bool _albumExhausted = false;
+  bool _pageFailed = false;
+  Object? _selectionCheck;
+  final _transforms = <String, TransformationController>{};
+  Animation<double>? _routeAnimation;
+  bool _pageScrolling = false;
+  final _details = <String, Future<MediaAsset>>{};
+  final _refreshRequested = <String>{};
+  final _autoAttempted = <String>{};
+  final _autoQueued = <String>{};
+  bool _playing = false;
+  bool _inlineReady = false;
+  MediaAsset? _inlineAsset;
+  bool _routeIsCurrent = true;
+  bool _foreground = true;
+  int _playGeneration = 0;
+  int _inlineGeneration = 0;
+  bool _navigating = false;
+  bool _submitting = false;
+  bool _cancelRequested = false;
+  bool _selectionWasChanged = false;
+  List<SelectedAsset>? _pendingConfirmation;
+  late String? _notice = widget.initialNotice;
+
+  bool get _canSubmit =>
+      widget.onComplete != null || widget.onConfirmed != null;
+  bool get _allowsSelection => widget.onSelectionChanged != null || _canSubmit;
+
+  bool get _quickConfirm =>
+      _selection.isEmpty &&
+      !_selectionWasChanged &&
+      widget.maxSelection > 0 &&
+      _canSubmit;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    final initial = widget.initialInspection;
+    if (initial != null) _details[_assets[_index].id] = initial;
+    final lifecycle = WidgetsBinding.instance.lifecycleState;
+    _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
+    if (widget.loadMore != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _loadMoreIfNeeded());
+    }
+    if (widget.editOnEntry) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _edit();
+      });
+    }
+  }
+
+  Future<void> _loadMoreIfNeeded({bool retry = false}) async {
+    if (!mounted) return;
+    final load = widget.loadMore;
+    if (load == null ||
+        _loadingPage ||
+        _albumExhausted ||
+        (_pageFailed && !retry) ||
+        _index < _albumEnd - 3 ||
+        _index >= _albumEnd) {
+      return;
+    }
+    _loadingPage = true;
+    try {
+      final next = await load(_albumOffset);
+      if (!mounted) return;
+      // Only selected items from outside the loaded album can follow its last page.
+      final tail = _assets.skip(_albumEnd).toList();
+      final previous = {for (final asset in tail) asset.id: asset};
+      final additions = [
+        for (final asset in next)
+          if (_albumIds.add(asset.id))
+            previous[asset.id] ?? _selection[asset.id] ?? asset,
+      ];
+      final currentTailId = _index >= _albumEnd ? _assets[_index].id : null;
+      final oldIndex = _index;
+      setState(() {
+        _albumOffset += next.length;
+        _albumExhausted = next.isEmpty;
+        _pageFailed = false;
+        _assets.replaceRange(_albumEnd, _assets.length, [
+          ...additions,
+          ...tail.where((asset) => !_albumIds.contains(asset.id)),
+        ]);
+        _albumEnd += additions.length;
+        if (currentTailId != null) {
+          _index = _assets.indexWhere((item) => item.id == currentTailId);
+        }
+      });
+      if (_index != oldIndex) {
+        // A tail item can move beyond the old scroll extent. Start the new
+        // viewport at its actual index without animating through other assets.
+        final oldPages = _pages;
+        _pages = PageController(initialPage: _index, keepPage: false);
+        _pageScrolling = false;
+        WidgetsBinding.instance.addPostFrameCallback((_) => oldPages.dispose());
+      }
+    } catch (_) {
+      if (mounted) setState(() => _pageFailed = true);
+    } finally {
+      _loadingPage = false;
+    }
+    // The user may have swiped to the new boundary while the read was pending.
+    if (mounted && !_albumExhausted && !_pageFailed) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _loadMoreIfNeeded());
+    }
+  }
+
+  int get _pageCount {
+    final total = widget.albumCount;
+    return !_albumExhausted && total != null && total > _assets.length
+        ? total
+        : _assets.length;
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final animation = ModalRoute.of(context)?.animation;
+    if (!identical(animation, _routeAnimation)) {
+      _routeAnimation?.removeStatusListener(_routeStatusChanged);
+      _routeAnimation = animation;
+      animation?.addStatusListener(_routeStatusChanged);
+    }
+    _routeIsCurrent = ModalRoute.isCurrentOf(context) ?? true;
+    if (!_routeIsCurrent) _stopPlayback();
+    if (_routeIsCurrent && _pendingConfirmation != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => _publishIfCurrent());
+    }
+  }
+
+  void _routeStatusChanged(AnimationStatus status) {
+    if (mounted &&
+        (status == AnimationStatus.completed ||
+            widget.recordedVideoId != null)) {
+      setState(() {});
+    }
+  }
+
+  bool get _settled =>
+      !_pageScrolling && (_routeAnimation?.isCompleted ?? true);
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _playGeneration++;
+    _routeAnimation?.removeStatusListener(_routeStatusChanged);
+    for (final controller in _transforms.values) {
+      controller.dispose();
+    }
+    _pages.dispose();
+    super.dispose();
+  }
+
+  Future<MediaAsset> _inspect(SelectedAsset selected) => _details.putIfAbsent(
+      selected.id,
+      () => widget.bridge.inspect(selected.id,
+          refresh: _refreshRequested.remove(selected.id)));
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _foreground = state == AppLifecycleState.resumed;
+    if (_foreground) {
+      // The read may have finished while inactive without a subsequent build.
+      setState(() {});
+    } else {
+      _stopPlayback();
+    }
+  }
+
+  void _stopPlayback() {
+    final generation = ++_playGeneration;
+    if (!mounted) return;
+    setState(() {
+      _playing = false;
+      _inlineReady = false;
+    });
+    _removePlayerAfterCover(generation);
+  }
+
+  void _removePlayerAfterCover(int generation) {
+    if (_inlineAsset == null) return;
+    // Let Flutter paint the existing cover before native disposal clears its
+    // surface. A newer playback owns its own generation and must not be removed.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted && generation == _playGeneration && !_playing) {
+        setState(() => _inlineAsset = null);
+      }
+    });
+  }
+
+  Future<void> _play(MediaAsset asset, {bool revalidate = false}) async {
+    if (!_foreground ||
+        !_routeIsCurrent ||
+        _playing ||
+        _navigating ||
+        !asset.canPreview ||
+        _assets[_index].displaysStatic ||
+        _assets[_index].id != asset.assetId) {
+      return;
+    }
+    final generation = ++_playGeneration;
+    _transforms[asset.assetId]?.value = Matrix4.identity();
+    setState(() {
+      _playing = true;
+      _inlineReady = false;
+      _notice = null;
+    });
+    try {
+      // First autoplay already has a freshly inspected snapshot. Native players
+      // retain/validate those exact paths too. Explicit replays still revalidate
+      // after an arbitrary time spent on the page.
+      final current =
+          revalidate ? await widget.bridge.inspect(asset.assetId) : asset;
+      if (!mounted ||
+          generation != _playGeneration ||
+          _assets[_index].id != current.assetId ||
+          _assets[_index].displaysStatic) {
+        return;
+      }
+      if (revalidate) _details[asset.assetId] = Future.value(current);
+      if (!current.canPreview) throw StateError('原始动态资源不可播放，请重新读取照片。');
+      setState(() {
+        _inlineAsset = current;
+        _inlineGeneration = generation;
+      });
+    } catch (error) {
+      _finishPlayback(generation, false, error);
+    }
+  }
+
+  void _finishPlayback(int generation, bool played, [Object? error]) {
+    if (!mounted || generation != _playGeneration) return;
+    setState(() {
+      _playing = false;
+      _inlineReady = false;
+      _notice = error != null
+          ? '${describeMediaError(error)}${widget.onEdited == null ? ' 点击实况可重试。' : ''}'
+          : played
+              ? null
+              : widget.onEdited == null
+                  ? '未能播放实况，点击实况可重试。'
+                  : '未能播放实况，请关闭后重新开启实况。';
+    });
+    _removePlayerAfterCover(generation);
+  }
+
+  Widget _inlinePlayer(SelectedAsset selected) {
+    final generation = _inlineGeneration;
+    return IgnorePointer(
+        child: KeyedSubtree(
+            key: ValueKey('inline-${selected.id}-$generation'),
+            child: widget.bridge.buildInlinePreview(_inlineAsset!,
+                onReady: () {
+                  if (mounted && generation == _playGeneration && _playing) {
+                    setState(() => _inlineReady = true);
+                  }
+                },
+                onCompleted: (played) => _finishPlayback(generation, played),
+                onError: (error) =>
+                    _finishPlayback(generation, false, error))));
+  }
+
+  void _maybeAutoPlay(SelectedAsset selected, MediaAsset media) {
+    if (!_foreground ||
+        !_routeIsCurrent ||
+        !_settled ||
+        !widget.autoPlayOnEntry ||
+        selected.displaysStatic ||
+        media.assetId != selected.id ||
+        !media.canPreview ||
+        _playing ||
+        _navigating ||
+        _autoAttempted.contains(selected.id) ||
+        !_autoQueued.add(selected.id)) {
+      return;
+    }
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _autoQueued.remove(selected.id);
+      if (!mounted ||
+          !_foreground ||
+          !_routeIsCurrent ||
+          !_settled ||
+          _playing ||
+          _navigating ||
+          _assets[_index].id != selected.id ||
+          _assets[_index].displaysStatic ||
+          ModalRoute.of(context)?.isCurrent != true) {
+        return;
+      }
+      _autoAttempted.add(selected.id);
+      _play(media);
+    });
+  }
+
+  List<SelectedAsset> get _selected => List.unmodifiable(_selection.values);
+
+  void _notifySelection() => widget.onSelectionChanged?.call(_selected);
+
+  void _updateSelected(SelectedAsset asset) {
+    if (_selection.containsKey(asset.id)) _selection[asset.id] = asset;
+  }
+
+  void _showSelectionLimit() => setState(() {
+        _notice = '最多选择 ${widget.maxSelection} 张照片，请先取消其他选择。';
+      });
+
+  Future<bool>? _checkAddition(SelectedAsset asset) {
+    final check = widget.validateSelection?.call(asset, _details[asset.id]);
+    if (check == null) return null;
+    final token = Object();
+    setState(() => _selectionCheck = token);
+    bool current() =>
+        mounted &&
+        identical(token, _selectionCheck) &&
+        ModalRoute.of(context)?.isCurrent != false &&
+        _assets[_index].id == asset.id;
+    return () async {
+      try {
+        await check;
+        return current();
+      } catch (error) {
+        if (current()) setState(() => _notice = describeMediaError(error));
+        return false;
+      } finally {
+        if (mounted && identical(token, _selectionCheck)) {
+          setState(() => _selectionCheck = null);
+        }
+      }
+    }();
+  }
+
+  Future<void> _toggleSelection() async {
+    if (_navigating || _selectionCheck != null || !_allowsSelection) return;
+    final asset = _assets[_index];
+    if (!_selection.containsKey(asset.id) &&
+        _selection.length >= widget.maxSelection &&
+        widget.maxSelection != 1) {
+      _showSelectionLimit();
+      return;
+    }
+    if (!_selection.containsKey(asset.id)) {
+      final check = _checkAddition(asset);
+      if (check != null && !await check) return;
+    }
+    setState(() {
+      _selectionWasChanged = true;
+      if (_selection.remove(asset.id) == null) {
+        if (widget.maxSelection == 1) _selection.clear();
+        _selection[asset.id] = asset;
+      }
+      _notice = null;
+    });
+    _notifySelection();
+  }
+
+  Future<void> _completeSelection() async {
+    if (_navigating || _selectionCheck != null || !_allowsSelection) return;
+    _stopPlayback();
+    if (!_canSubmit) {
+      _navigating = true;
+      Navigator.pop(context);
+      return;
+    }
+    if (_selection.length > widget.maxSelection ||
+        (_selection.isEmpty && widget.maxSelection == 0)) {
+      _showSelectionLimit();
+      return;
+    }
+    if (_selection.isEmpty && !_quickConfirm) return;
+    if (_quickConfirm) {
+      final check = _checkAddition(_assets[_index]);
+      if (check != null && !await check) return;
+    }
+    final selection = _quickConfirm
+        ? List<SelectedAsset>.unmodifiable([_assets[_index]])
+        : _selected;
+    setState(() {
+      _navigating = true;
+      _submitting = true;
+      _cancelRequested = false;
+      _notice = null;
+    });
+    try {
+      await widget.onComplete?.call(selection);
+      if (!mounted) return;
+      if (_cancelRequested) throw const PhotoPreparationCancelled();
+      _pendingConfirmation = selection;
+      _publishIfCurrent();
+    } catch (error) {
+      if (mounted) {
+        setState(() {
+          _pendingConfirmation = null;
+          _navigating = false;
+          _submitting = false;
+          _notice = _cancelRequested || error is PhotoPreparationCancelled
+              ? null
+              : describeMediaError(error);
+        });
+      }
+    }
+  }
+
+  void _publishIfCurrent() {
+    if (!mounted || ModalRoute.of(context)?.isCurrent == false) return;
+    final selection = _pendingConfirmation;
+    if (selection == null) return;
+    _pendingConfirmation = null;
+    if (_quickConfirm) {
+      _selection[selection.single.id] = selection.single;
+      _notifySelection();
+    }
+    widget.onConfirmed?.call(selection);
+  }
+
+  void _cancelPreparation() {
+    if (_cancelRequested) return;
+    setState(() => _cancelRequested = true);
+    widget.bridge.preparation.cancel();
+  }
+
+  void _toggleMotion() {
+    if (_navigating || widget.onEdited == null) return;
+    _stopPlayback();
+    final current = _assets[_index];
+    if (current.edit != null) return;
+    final updated = current.withMotionEnabled(!current.motionEnabled);
+    setState(() {
+      _assets[_index] = updated;
+      _updateSelected(updated);
+      _notice = null;
+    });
+    widget.onEdited!(updated);
+    _notifySelection();
+    if (updated.motionEnabled) {
+      _autoAttempted.add(updated.id);
+      _playEnabledMotion(updated, _playGeneration);
+    }
+  }
+
+  Future<void> _playEnabledMotion(
+      SelectedAsset selected, int generation) async {
+    try {
+      final media = await _inspect(selected);
+      if (!mounted ||
+          generation != _playGeneration ||
+          _assets[_index].id != selected.id ||
+          _assets[_index].displaysStatic) {
+        return;
+      }
+      await _play(media, revalidate: true);
+    } catch (error) {
+      _finishPlayback(generation, false, error);
+    }
+  }
+
+  Future<void> _openDetails() async {
+    if (_navigating) return;
+    _stopPlayback();
+    _navigating = true;
+    final selected = _assets[_index];
+    try {
+      await Navigator.of(context).push(MaterialPageRoute<void>(
+        builder: (_) => ResourceScreen(
+          selected: selected
+              .withEdit(null)
+              .withMotionEnabled(true)
+              .withStaticCopy(null),
+          bridge: widget.bridge,
+          onInspected: (media) {
+            if (mounted) {
+              setState(() {
+                _details[selected.id] = Future.value(media);
+              });
+            }
+          },
+        ),
+      ));
+      if (mounted) {
+        setState(() {
+          // A failed refresh in details invalidates the bridge cache too.
+          // Never return to the old successful Future held by this page.
+          // Create the replacement during build, when FutureBuilder can attach
+          // its error listener immediately (including synchronously failing APIs).
+          _details.remove(selected.id);
+          _notice = null;
+        });
+      }
+    } finally {
+      _navigating = false;
+    }
+  }
+
+  Future<void> _playVideo(MediaAsset video) async {
+    if (_navigating || video.videoPath == null) return;
+    setState(() {
+      _navigating = true;
+      _notice = null;
+    });
+    try {
+      await widget.bridge.playVideo(video.videoPath!);
+    } catch (error) {
+      if (mounted) setState(() => _notice = describeMediaError(error));
+    } finally {
+      if (mounted) setState(() => _navigating = false);
+    }
+  }
+
+  Future<void> _edit() async {
+    if (_navigating || widget.onEdited == null) return;
+    _stopPlayback();
+    final selected = _assets[_index];
+    setState(() {
+      _navigating = true;
+      _notice = null;
+    });
+    try {
+      final original = await widget.bridge.inspect(selected.id);
+      _details[selected.id] = Future.value(original);
+      if (!mounted) return;
+      if (original.isVideo) {
+        setState(() => _notice = '视频可预览和选择。');
+        return;
+      }
+      if (original.isMotion && selected.edit == null) {
+        final proceed = await showDialog<bool>(
+          context: context,
+          builder: (context) => Theme(
+              data: MediaStyle.theme,
+              child: AlertDialog(
+                title: const Text('编辑将关闭实况效果'),
+                content: const Text('编辑后将使用静态副本，原始实况照片仍会保留。'),
+                actions: [
+                  TextButton(
+                      onPressed: () => Navigator.pop(context, false),
+                      child: const Text('取消')),
+                  TextButton(
+                      key: const Key('preview-confirm-static-edit'),
+                      onPressed: () => Navigator.pop(context, true),
+                      child: const Text('继续编辑')),
+                ],
+              )),
+        );
+        if (!mounted || proceed != true) return;
+      }
+      final edit = await Navigator.of(context).push<PhotoEditResult>(
+        MaterialPageRoute(
+            builder: (_) => PhotoEditorScreen(
+                  bridge: widget.bridge,
+                  selected: selected,
+                  original: original,
+                  initialEdit: selected.edit,
+                )),
+      );
+      if (!mounted || edit == null) return;
+      if (edit.sourceAssetId != selected.id) {
+        throw StateError('编辑副本与原照片不匹配，请重新编辑。');
+      }
+      final sourceIndex =
+          _assets.indexWhere((asset) => asset.id == selected.id);
+      if (sourceIndex < 0) return;
+      final updated = selected.withEdit(edit);
+      setState(() {
+        _assets[sourceIndex] = updated;
+        _updateSelected(updated);
+      });
+      widget.onEdited!(updated);
+      _notifySelection();
+    } catch (error) {
+      if (mounted) setState(() => _notice = describeMediaError(error));
+    } finally {
+      if (mounted) setState(() => _navigating = false);
+    }
+  }
+
+  void _restoreOriginal() {
+    if (_navigating || widget.onEdited == null) return;
+    _stopPlayback();
+    final selected = _assets[_index].withEdit(null);
+    setState(() {
+      _assets[_index] = selected;
+      _updateSelected(selected);
+      _notice = null;
+    });
+    widget.onEdited!(selected);
+    _notifySelection();
+  }
+
+  void _remove() {
+    if (_navigating || widget.onRemove == null) return;
+    _stopPlayback();
+    final id = _assets[_index].id;
+    if (_selection.remove(id) != null) _selectionWasChanged = true;
+    widget.onRemove!(id);
+    _notifySelection();
+    if (_assets.length == 1) {
+      _navigating = true;
+      Navigator.of(context).pop();
+      return;
+    }
+    setState(() {
+      _assets.removeAt(_index);
+      _index = _index.clamp(0, _assets.length - 1);
+      _notice = null;
+    });
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _pages.jumpToPage(_index);
+    });
+  }
+
+  void _showSelected(SelectedAsset asset) {
+    if (_navigating) return;
+    _stopPlayback();
+    final index = _assets.indexWhere((item) => item.id == asset.id);
+    if (index >= 0) _pages.jumpToPage(index);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final selected = _assets[_index];
+    final busy = _navigating;
+    final reviewingRecording = selected.id == widget.recordedVideoId;
+    final singleRecording = reviewingRecording && _assets.length == 1;
+    const chrome = MediaStyle.canvas;
+    return PopScope(
+      canPop: !busy || (_submitting && _cancelRequested),
+      child: Theme(
+        data: MediaStyle.theme,
+        child: Scaffold(
+          backgroundColor: Colors.black,
+          extendBodyBehindAppBar: singleRecording,
+          appBar: AppBar(
+            backgroundColor: singleRecording ? Colors.transparent : chrome,
+            elevation: 0,
+            foregroundColor: Colors.white,
+            surfaceTintColor: Colors.transparent,
+            centerTitle: true,
+            leading: Center(
+                child: BackButton(
+                    color: Colors.white,
+                    style: singleRecording
+                        ? IconButton.styleFrom(backgroundColor: Colors.black45)
+                        : null,
+                    onPressed: busy && !_cancelRequested
+                        ? null
+                        : () => Navigator.maybePop(context))),
+            title: singleRecording
+                ? null
+                : Text('${_index + 1} / $_pageCount',
+                    style: const TextStyle(
+                        fontSize: 17,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: [FontFeature.tabularFigures()])),
+            actions: [
+              if (_allowsSelection && !singleRecording)
+                IconButton(
+                  key: const Key('preview-selection-toggle'),
+                  tooltip: _selection.containsKey(selected.id)
+                      ? (selected.isKnownVideo ? '取消选择视频' : '取消选择这张照片')
+                      : (selected.isKnownVideo ? '选择视频' : '选择这张照片'),
+                  isSelected: _selection.containsKey(selected.id),
+                  onPressed:
+                      busy || _selectionCheck != null ? null : _toggleSelection,
+                  icon: const SelectionDot(),
+                  selectedIcon: SelectionDot(
+                      order: _selected
+                              .indexWhere((item) => item.id == selected.id) +
+                          1),
+                ),
+              const SizedBox(width: 8),
+            ],
+          ),
+          body: FutureBuilder<MediaAsset>(
+            future: _inspect(selected),
+            builder: (context, snapshot) {
+              final media =
+                  snapshot.data?.assetId == selected.id ? snapshot.data : null;
+              if (media != null) _maybeAutoPlay(selected, media);
+              return Column(children: [
+                Expanded(
+                  child: Stack(fit: StackFit.expand, children: [
+                    NotificationListener<ScrollNotification>(
+                      key: ObjectKey(_pages),
+                      onNotification: (notification) {
+                        if (notification.depth != 0) return false;
+                        if (notification is ScrollStartNotification) {
+                          _pageScrolling = true;
+                          _stopPlayback();
+                        } else if (notification is ScrollEndNotification) {
+                          setState(() => _pageScrolling = false);
+                        }
+                        return false;
+                      },
+                      child: PageView.builder(
+                        key: const Key('photo-preview-pages'),
+                        controller: _pages,
+                        physics:
+                            busy ? const NeverScrollableScrollPhysics() : null,
+                        itemCount: _assets.length,
+                        onPageChanged: (index) {
+                          _stopPlayback();
+                          setState(() {
+                            _index = index;
+                            _selectionCheck = null;
+                            if (widget.onEdited == null) {
+                              _autoAttempted.remove(_assets[index].id);
+                            }
+                            _details.remove(_assets[index].id);
+                            _notice = null;
+                          });
+                          _loadMoreIfNeeded();
+                        },
+                        itemBuilder: (context, index) {
+                          final item = _assets[index];
+                          if (item.id == widget.recordedVideoId &&
+                              item.capture?.isVideo == true) {
+                            if (index == _index &&
+                                _settled &&
+                                _routeIsCurrent &&
+                                _foreground &&
+                                !busy) {
+                              return RecordedVideoPreview(
+                                  key: ValueKey((item.id, _playGeneration)),
+                                  recording: item,
+                                  bridge: widget.bridge);
+                            }
+                            return PhotoThumbnail(
+                                selected: item,
+                                fit: BoxFit.contain,
+                                backgroundColor: Colors.black);
+                          }
+                          return FutureBuilder<MediaAsset>(
+                            // Merely building the adjacent page must not export
+                            // its entire live pair. Inspect when it becomes current.
+                            future: _details[item.id],
+                            builder: (context, page) => Semantics(
+                              label: '${item.name}，可双指缩放',
+                              child: Stack(fit: StackFit.expand, children: [
+                                // Mount the native surface behind the cover so it
+                                // can prepare without exposing an empty texture.
+                                if (_inlineAsset?.assetId == item.id)
+                                  _inlinePlayer(item),
+                                Opacity(
+                                  key: ValueKey('cover-${item.id}'),
+                                  opacity: _inlineAsset?.assetId == item.id &&
+                                          _inlineReady
+                                      ? 0
+                                      : 1,
+                                  child: InteractiveViewer(
+                                      transformationController:
+                                          _transforms.putIfAbsent(item.id,
+                                              TransformationController.new),
+                                      onInteractionStart: (_) {
+                                        if (_playing) _stopPlayback();
+                                      },
+                                      minScale: 1,
+                                      maxScale: 4,
+                                      child: SizedBox.expand(
+                                          child: PhotoThumbnail(
+                                              selected: item,
+                                              media:
+                                                  page.data?.assetId == item.id
+                                                      ? page.data
+                                                      : null,
+                                              fit: BoxFit.contain,
+                                              backgroundColor: Colors.black))),
+                                ),
+                              ]),
+                            ),
+                          );
+                        },
+                      ),
+                    ),
+                    if (!reviewingRecording && media?.canPlayVideo == true)
+                      Center(
+                          child: IconButton.filledTonal(
+                        key: const Key('preview-video-play'),
+                        tooltip: '播放视频',
+                        iconSize: 44,
+                        onPressed: busy ? null : () => _playVideo(media!),
+                        icon: const Icon(Icons.play_arrow_rounded),
+                      )),
+                    if (media?.isMotion == true &&
+                        (widget.onEdited != null || !selected.displaysStatic))
+                      Positioned(
+                          left: 16,
+                          bottom: 16,
+                          child: Material(
+                            color: const Color(0xd9202627),
+                            borderRadius: BorderRadius.circular(24),
+                            child:
+                                Row(mainAxisSize: MainAxisSize.min, children: [
+                              if (widget.onEdited != null)
+                                Semantics(
+                                  toggled: !selected.displaysStatic,
+                                  child: TextButton.icon(
+                                    key: const Key('preview-motion-toggle'),
+                                    onPressed: busy || selected.edit != null
+                                        ? null
+                                        : _toggleMotion,
+                                    style: TextButton.styleFrom(
+                                        foregroundColor: Colors.white,
+                                        disabledForegroundColor:
+                                            Colors.white54),
+                                    icon: Icon(
+                                        selected.displaysStatic
+                                            ? Icons.radio_button_unchecked
+                                            : Icons.motion_photos_on,
+                                        size: 21),
+                                    label: const Text('实况'),
+                                  ),
+                                ),
+                              if (widget.onEdited == null)
+                                TextButton.icon(
+                                  key: const Key('preview-motion-replay'),
+                                  onPressed: busy ||
+                                          _playing ||
+                                          media?.canPreview != true
+                                      ? null
+                                      : () => _play(media!, revalidate: true),
+                                  style: TextButton.styleFrom(
+                                      foregroundColor: Colors.white,
+                                      disabledForegroundColor: Colors.white70),
+                                  icon: const Icon(Icons.motion_photos_on,
+                                      size: 21),
+                                  label: const Text('实况'),
+                                ),
+                            ]),
+                          )),
+                    if (snapshot.connectionState != ConnectionState.done &&
+                        selected.displayedCopy == null)
+                      Positioned(
+                          key: ValueKey('loading-${selected.id}'),
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          child: const _DelayedPreviewProgress()),
+                  ]),
+                ),
+                ColoredBox(
+                    color:
+                        reviewingRecording ? Colors.black : MediaStyle.surface,
+                    child: SafeArea(
+                        top: false,
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (!singleRecording &&
+                                _allowsSelection &&
+                                _selection.isNotEmpty)
+                              _selectedStrip(selected),
+                            if (selected.edit != null)
+                              Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 16),
+                                  child: Row(children: [
+                                    Expanded(
+                                        child: Text('已编辑 · 静态照片',
+                                            style: const TextStyle(
+                                                color: MediaStyle.muted,
+                                                fontSize: 12))),
+                                    if (widget.onEdited != null)
+                                      TextButton(
+                                          key: const Key(
+                                              'preview-restore-original'),
+                                          onPressed:
+                                              busy ? null : _restoreOriginal,
+                                          child: const Text('恢复原片')),
+                                  ])),
+                            if (snapshot.hasError)
+                              Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                      horizontal: 16),
+                                  child: Row(children: [
+                                    Expanded(
+                                        child: Text(
+                                            '${selected.displayedCopy != null ? '原片暂不可读取：' : ''}${describeMediaError(snapshot.error!)}',
+                                            maxLines: 3,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                                color: MediaStyle.warning,
+                                                fontSize: 12))),
+                                    TextButton(
+                                        onPressed: busy
+                                            ? null
+                                            : () => setState(() {
+                                                  _details.remove(selected.id);
+                                                  _refreshRequested
+                                                      .add(selected.id);
+                                                }),
+                                        child: const Text('重新读取')),
+                                  ])),
+                            if (_pageFailed &&
+                                _index >= _albumEnd - 3 &&
+                                _index < _albumEnd)
+                              TextButton(
+                                  onPressed: () =>
+                                      _loadMoreIfNeeded(retry: true),
+                                  child: const Text('加载后续照片失败，重试')),
+                            if (_selectionCheck != null)
+                              const LinearProgressIndicator(
+                                  semanticsLabel: '正在检查视频'),
+                            if (_notice != null &&
+                                (!snapshot.hasError ||
+                                    _notice !=
+                                        describeMediaError(snapshot.error!)))
+                              Padding(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(16, 8, 16, 0),
+                                  child: Text(_notice!,
+                                      maxLines: 3,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                          color: MediaStyle.warning,
+                                          fontSize: 12))),
+                            if (_submitting)
+                              TextButton(
+                                  onPressed: _cancelRequested
+                                      ? null
+                                      : _cancelPreparation,
+                                  child: Text(
+                                      _cancelRequested ? '正在取消…' : '取消准备')),
+                            if (_allowsSelection)
+                              MediaActionBar(
+                                  confirmLabel: widget.completionLabel,
+                                  leading: _reviewTools(selected, media, busy,
+                                      reviewingRecording),
+                                  confirm: _completionButton(busy,
+                                      media?.isVideo ?? selected.isKnownVideo))
+                            else
+                              Padding(
+                                  padding:
+                                      const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                                  child: _reviewTools(selected, media, busy,
+                                      reviewingRecording)),
+                          ],
+                        ))),
+              ]);
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _reviewTools(SelectedAsset selected, MediaAsset? media, bool busy,
+          bool reviewingRecording) =>
+      Row(
+        mainAxisSize: _allowsSelection ? MainAxisSize.min : MainAxisSize.max,
+        children: [
+          if (widget.onEdited != null &&
+              !(media?.isVideo ?? selected.isKnownVideo))
+            TextButton.icon(
+                key: const Key('preview-edit'),
+                onPressed: busy ? null : _edit,
+                style: TextButton.styleFrom(foregroundColor: MediaStyle.ink),
+                icon: const Icon(Icons.tune_rounded, size: 20),
+                label: const Text('编辑'))
+          else if (!reviewingRecording && _allowsSelection)
+            ConstrainedBox(
+                constraints: BoxConstraints(
+                    maxWidth: MediaQuery.sizeOf(context).width * .24),
+                child: _assetName(selected))
+          else if (!reviewingRecording)
+            Expanded(child: _assetName(selected)),
+          if (widget.onEdited != null && !_allowsSelection) const Spacer(),
+          if (widget.showResourceDetails)
+            IconButton(
+                tooltip: selected.displaysStatic ? '原片详情' : '资源详情',
+                onPressed: busy ? null : _openDetails,
+                icon: const Icon(Icons.more_horiz, color: MediaStyle.muted)),
+          if (widget.onRemove != null)
+            IconButton(
+                key: const Key('preview-remove'),
+                tooltip: (media?.isVideo ?? selected.isKnownVideo)
+                    ? '移除视频'
+                    : '移除这张照片',
+                onPressed: busy ? null : _remove,
+                icon: const Icon(Icons.delete_outline)),
+        ],
+      );
+
+  Widget _assetName(SelectedAsset asset) => Text(asset.name,
+      maxLines: 1,
+      overflow: TextOverflow.ellipsis,
+      style: const TextStyle(color: MediaStyle.muted, fontSize: 13));
+
+  Widget _completionButton(bool busy, bool video) {
+    final explicitlyEmpty =
+        _canSubmit && _selectionWasChanged && _selection.isEmpty;
+    final suffix = widget.recordedVideoId != null && _assets.length == 1
+        ? ''
+        : _quickConfirm
+            ? '（${video ? '当前视频' : '当前照片'}）'
+            : ' (${_selection.length})';
+    final progress = widget.bridge.preparation;
+    return FilledButton(
+      key: const Key('preview-selection-done'),
+      onPressed: busy || _selectionCheck != null || explicitlyEmpty
+          ? null
+          : _completeSelection,
+      style: MediaStyle.primary,
+      child: _submitting
+          ? ListenableBuilder(
+              listenable: progress,
+              builder: (_, __) =>
+                  Text(progress.isActive ? progress.label : '正在准备…'))
+          : MediaConfirmLabel(widget.completionLabel, suffix),
+    );
+  }
+
+  Widget _selectedStrip(SelectedAsset current) {
+    final selected = _selected;
+    return SizedBox(
+        height: 80,
+        child: ListView.separated(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          itemCount: selected.length,
+          separatorBuilder: (_, __) => const SizedBox(width: 10),
+          itemBuilder: (context, index) {
+            final item = selected[index];
+            return Semantics(
+              label: '已选第 ${index + 1} 张，${item.name}',
+              button: true,
+              child: InkWell(
+                key: ValueKey('preview-thumbnail-${item.id}'),
+                onTap: _navigating ? null : () => _showSelected(item),
+                child: Container(
+                  width: 64,
+                  clipBehavior: Clip.antiAlias,
+                  padding: const EdgeInsets.all(2),
+                  decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(
+                          width: 2,
+                          color: item.id == current.id
+                              ? MediaStyle.accent
+                              : Colors.transparent)),
+                  child: FutureBuilder<MediaAsset>(
+                      // Album thumbnails already exist on iOS/Android. Do not
+                      // start full original/video extraction just for this strip.
+                      future: item.entity != null
+                          ? _details[item.id]
+                          : _inspect(item),
+                      builder: (_, snapshot) => Stack(
+                            fit: StackFit.expand,
+                            children: [
+                              PhotoThumbnail(
+                                  selected: item, media: snapshot.data),
+                              if ((snapshot.data?.isMotion ??
+                                      item.entity?.isLivePhoto ??
+                                      false) &&
+                                  !item.displaysStatic)
+                                const Positioned(
+                                    left: 2,
+                                    bottom: 2,
+                                    child: Icon(Icons.motion_photos_on,
+                                        size: 16, color: Colors.white)),
+                            ],
+                          )),
+                ),
+              ),
+            );
+          },
+        ));
+  }
+}
