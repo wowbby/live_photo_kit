@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -30,9 +31,12 @@ class PhotoEditorScreen extends StatefulWidget {
   State<PhotoEditorScreen> createState() => _PhotoEditorScreenState();
 }
 
-class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
+class _PhotoEditorScreenState extends State<PhotoEditorScreen>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _gridOpacity;
   final _service = PhotoEditorService();
-  late PhotoEditRecipe _recipe = widget.initialEdit?.recipe ?? PhotoEditRecipe();
+  late PhotoEditRecipe _recipe =
+      widget.initialEdit?.recipe ?? PhotoEditRecipe();
   final _undo = <PhotoEditRecipe>[];
   final _redo = <PhotoEditRecipe>[];
   ui.Image? _image;
@@ -47,17 +51,29 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
   String? _selectedLabel;
   PhotoEditRecipe? _gestureStart;
   Offset? _panStart;
-  int _cropHandle = 4;
+  Alignment _cropHandle = Alignment.center;
+  bool _draggingCrop = false;
   int _labelSequence = 0;
 
   @override
   void initState() {
     super.initState();
+    _gridOpacity = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 320));
     _load();
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (MediaQuery.disableAnimationsOf(context) && _gridOpacity.isAnimating) {
+      _gridOpacity.value = 0;
+    }
+  }
+
+  @override
   void dispose() {
+    _gridOpacity.dispose();
     _image?.dispose();
     super.dispose();
   }
@@ -160,39 +176,45 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
       (point.dy / size.height).clamp(0.0, 1.0));
 
   void _startPan(Offset point, Size size) {
+    if (_tool == _Tool.crop) {
+      final handle = _cropHandleAt(point, size);
+      if (handle == null) return;
+      _cropHandle = handle;
+    }
     setState(() {
       _panStart = point;
       _gestureStart = _recipe;
     });
-    if (_tool == _Tool.crop) {
-      final crop = _recipe.crop;
-      final corners = [
-        crop.topLeft,
-        crop.topRight,
-        crop.bottomRight,
-        crop.bottomLeft
-      ];
-      _cropHandle = 4;
-      double closest = 36;
-      for (var i = 0; i < corners.length; i++) {
-        final delta = point - corners[i];
-        final distance =
-            Offset(delta.dx * size.width, delta.dy * size.height).distance;
-        if (distance < closest) {
-          closest = distance;
-          _cropHandle = i;
-        }
-      }
-    } else if (_tool == _Tool.draw) {
+    if (_tool == _Tool.draw) {
       setState(() => _recipe = _recipe.copyWith(strokes: [
             ..._recipe.strokes,
             EditStroke(points: [point], color: _color, width: _brush),
           ]));
-    } else {
+    } else if (_tool == _Tool.text) {
       _selectedLabel = _nearestLabel(point, size);
       if (_selectedLabel == null) _gestureStart = null;
       setState(() {});
     }
+  }
+
+  Alignment? _cropHandleAt(Offset point, Size size) {
+    final crop = _recipe.crop;
+    final rect = Rect.fromLTRB(crop.left * size.width, crop.top * size.height,
+        crop.right * size.width, crop.bottom * size.height);
+    final touch = Offset(point.dx * size.width, point.dy * size.height);
+    const reach = 22.0;
+    if (!rect.inflate(reach).contains(touch)) return null;
+    // Preserve a movable interior even when the crop is small. An entire edge
+    // can be dragged; its midpoint handle identifies which axis it controls.
+    double edge(double value, double start, double end) {
+      final inside = math.min(reach, (end - start) / 3);
+      if (value <= start + inside) return -1;
+      if (value >= end - inside) return 1;
+      return 0;
+    }
+
+    return Alignment(edge(touch.dx, rect.left, rect.right),
+        edge(touch.dy, rect.top, rect.bottom));
   }
 
   String? _nearestLabel(Offset point, Size size) {
@@ -238,38 +260,57 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
                 mirrored: label.mirrored);
           }).toList()));
     } else {
+      if (!_draggingCrop) {
+        _draggingCrop = true;
+        _gridOpacity.value = 1;
+      }
       var crop = before.crop;
-      if (_cropHandle == 4) {
-        final delta = point - _panStart!;
+      final delta = point - _panStart!;
+      if (_cropHandle == Alignment.center) {
         crop = crop.shift(Offset(delta.dx.clamp(-crop.left, 1 - crop.right),
             delta.dy.clamp(-crop.top, 1 - crop.bottom)));
       } else {
         final minWidth = math.min(.06, crop.width);
         final minHeight = math.min(.06, crop.height);
-        final left = _cropHandle == 0 || _cropHandle == 3
-            ? point.dx.clamp(0.0, crop.right - minWidth)
+        final left = _cropHandle.x < 0
+            ? (crop.left + delta.dx).clamp(0.0, crop.right - minWidth)
             : crop.left;
-        final right = _cropHandle == 1 || _cropHandle == 2
-            ? point.dx.clamp(crop.left + minWidth, 1.0)
+        final right = _cropHandle.x > 0
+            ? (crop.right + delta.dx).clamp(crop.left + minWidth, 1.0)
             : crop.right;
-        final top = _cropHandle == 0 || _cropHandle == 1
-            ? point.dy.clamp(0.0, crop.bottom - minHeight)
+        final top = _cropHandle.y < 0
+            ? (crop.top + delta.dy).clamp(0.0, crop.bottom - minHeight)
             : crop.top;
-        final bottom = _cropHandle == 2 || _cropHandle == 3
-            ? point.dy.clamp(crop.top + minHeight, 1.0)
+        final bottom = _cropHandle.y > 0
+            ? (crop.bottom + delta.dy).clamp(crop.top + minHeight, 1.0)
             : crop.bottom;
         crop = Rect.fromLTRB(left, top, right, bottom);
       }
-      setState(() => _recipe = before.copyWith(crop: crop));
+      if (crop != _recipe.crop) {
+        setState(() => _recipe = before.copyWith(crop: crop));
+      }
     }
   }
 
   void _endPan() {
     final before = _gestureStart;
+    if (before == null) return;
+    if (_draggingCrop) {
+      _draggingCrop = false;
+      if (MediaQuery.disableAnimationsOf(context)) {
+        _gridOpacity.value = 0;
+      } else {
+        _gridOpacity.animateTo(0, curve: Curves.easeInOut);
+      }
+    }
     setState(() {
-      if (before != null && !identical(before, _recipe)) {
-        _undo.add(before);
-        _redo.clear();
+      if (!identical(before, _recipe)) {
+        if (_tool == _Tool.crop && before.crop == _recipe.crop) {
+          _recipe = before;
+        } else {
+          _undo.add(before);
+          _redo.clear();
+        }
       }
       _gestureStart = null;
       _panStart = null;
@@ -277,6 +318,10 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
   }
 
   void _cancelPan() {
+    if (_draggingCrop) {
+      _draggingCrop = false;
+      _gridOpacity.value = 0;
+    }
     setState(() {
       if (_gestureStart != null) _recipe = _gestureStart!;
       _gestureStart = null;
@@ -358,12 +403,17 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
   Widget _canvas(double centerY) =>
       LayoutBuilder(builder: (context, constraints) {
         final source = _rotatedSize;
-        final visible = _tool == _Tool.crop
-            ? const Rect.fromLTWH(0, 0, 1, 1)
-            : _recipe.crop;
+        final cropping = _tool == _Tool.crop;
+        final visible =
+            cropping ? const Rect.fromLTWH(0, 0, 1, 1) : _recipe.crop;
+        final gutter = cropping
+            ? math.min(24.0, constraints.biggest.shortestSide / 6)
+            : 0.0;
         final scale = math.min(
-            constraints.maxWidth / (source.width * visible.width),
-            constraints.maxHeight / (source.height * visible.height));
+            (constraints.maxWidth - 2 * gutter) /
+                (source.width * visible.width),
+            (constraints.maxHeight - 2 * gutter) /
+                (source.height * visible.height));
         final size = Size(source.width * scale, source.height * scale);
         final crop = Rect.fromLTRB(
             visible.left * size.width,
@@ -371,25 +421,31 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
             visible.right * size.width,
             visible.bottom * size.height);
         final top = (centerY - crop.height / 2)
-            .clamp(0.0, math.max(0.0, constraints.maxHeight - crop.height))
+            .clamp(gutter,
+                math.max(gutter, constraints.maxHeight - gutter - crop.height))
             .toDouble();
+        final inset = Offset(gutter, gutter);
         Offset imagePoint(Offset local) =>
-            _normalized(local + crop.topLeft, size);
+            _normalized(local - inset + crop.topLeft, size);
+        final photoRect = Rect.fromLTWH((constraints.maxWidth - crop.width) / 2,
+            top, crop.width, crop.height);
         return Stack(children: [
-          Positioned(
-            left: (constraints.maxWidth - crop.width) / 2,
-            top: top,
-            width: crop.width,
-            height: crop.height,
+          Positioned.fromRect(
+            rect: photoRect.inflate(gutter),
             child: GestureDetector(
-              key: const Key('editor-canvas'),
               behavior: HitTestBehavior.opaque,
+              dragStartBehavior:
+                  cropping ? DragStartBehavior.down : DragStartBehavior.start,
               onPanStart: _tool == null
                   ? null
                   : (event) => _startPan(imagePoint(event.localPosition), size),
               onPanUpdate: _tool == null
                   ? null
-                  : (event) => _updatePan(imagePoint(event.localPosition)),
+                  : (event) {
+                      if (event.delta != Offset.zero) {
+                        _updatePan(imagePoint(event.localPosition));
+                      }
+                    },
               onPanEnd: _tool == null ? null : (_) => _endPan(),
               onPanCancel: _tool == null ? null : _cancelPan,
               onTapUp: _tool != _Tool.text && _tool != _Tool.draw
@@ -407,13 +463,38 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
                         ]));
                       }
                     },
-              child: CustomPaint(
-                  painter: _EditorPainter(_image!, _recipe,
-                      imageSize: size,
-                      origin: crop.topLeft,
-                      showHandles: _tool == _Tool.crop,
-                      selectedLabel:
-                          _tool == _Tool.text ? _activeLabel : null)),
+              child: Listener(
+                  // An accepted pan can report onPanEnd for a platform cancel.
+                  // Restore the crop before the recognizer finalizes that drag.
+                  behavior: HitTestBehavior.opaque,
+                  onPointerCancel: !cropping
+                      ? null
+                      : (_) {
+                          if (_gestureStart != null) _cancelPan();
+                        },
+                  child: Stack(fit: StackFit.expand, children: [
+                    Padding(
+                      padding: EdgeInsets.all(gutter),
+                      child: RepaintBoundary(
+                        child: CustomPaint(
+                          key: const Key('editor-canvas'),
+                          painter: _EditorPainter(_image!,
+                              cropping ? _gestureStart ?? _recipe : _recipe,
+                              imageSize: size,
+                              origin: crop.topLeft,
+                              selectedLabel:
+                                  _tool == _Tool.text ? _activeLabel : null),
+                        ),
+                      ),
+                    ),
+                    if (cropping)
+                      IgnorePointer(
+                          child: CustomPaint(
+                              painter: _CropFramePainter(
+                                  imageRect: inset & size,
+                                  selection: _recipe.crop,
+                                  gridOpacity: _gridOpacity))),
+                  ])),
             ),
           ),
         ]);
@@ -531,6 +612,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
       ]);
 
   void _toggleTool(_Tool next) {
+    if (_tool == _Tool.crop) _gridOpacity.value = 0;
     if (_tool == next) {
       setState(() => _tool = null);
     } else if (next == _Tool.text && _recipe.labels.isEmpty) {
@@ -736,15 +818,11 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
 
 class _EditorPainter extends CustomPainter {
   _EditorPainter(this.image, this.recipe,
-      {required this.imageSize,
-      required this.origin,
-      required this.showHandles,
-      this.selectedLabel});
+      {required this.imageSize, required this.origin, this.selectedLabel});
   final ui.Image image;
   final PhotoEditRecipe recipe;
   final Size imageSize;
   final Offset origin;
-  final bool showHandles;
   final EditLabel? selectedLabel;
 
   @override
@@ -754,41 +832,6 @@ class _EditorPainter extends CustomPainter {
     canvas.clipRect(Offset.zero & viewport);
     canvas.translate(-origin.dx, -origin.dy);
     paintPhotoEdit(canvas, size, image, recipe);
-    final crop = Rect.fromLTRB(
-        recipe.crop.left * size.width,
-        recipe.crop.top * size.height,
-        recipe.crop.right * size.width,
-        recipe.crop.bottom * size.height);
-    if (showHandles) {
-      final shade = Path()
-        ..fillType = PathFillType.evenOdd
-        ..addRect(Offset.zero & size)
-        ..addRect(crop);
-      canvas.drawPath(shade, Paint()..color = Colors.black54);
-      canvas.drawRect(
-          crop,
-          Paint()
-            ..style = PaintingStyle.stroke
-            ..strokeWidth = 1.5
-            ..color = Colors.white);
-      final grid = Paint()
-        ..color = Colors.white38
-        ..strokeWidth = .7;
-      for (var i = 1; i < 3; i++) {
-        final x = crop.left + crop.width * i / 3;
-        final y = crop.top + crop.height * i / 3;
-        canvas.drawLine(Offset(x, crop.top), Offset(x, crop.bottom), grid);
-        canvas.drawLine(Offset(crop.left, y), Offset(crop.right, y), grid);
-      }
-      for (final point in [
-        crop.topLeft,
-        crop.topRight,
-        crop.bottomLeft,
-        crop.bottomRight
-      ]) {
-        canvas.drawCircle(point, 6, Paint()..color = Colors.white);
-      }
-    }
     if (selectedLabel != null) {
       final label = selectedLabel!;
       canvas.drawCircle(
@@ -803,5 +846,111 @@ class _EditorPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _EditorPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _EditorPainter old) =>
+      old.image != image ||
+      old.recipe != recipe ||
+      old.imageSize != imageSize ||
+      old.origin != origin ||
+      old.selectedLabel != selectedLabel;
+}
+
+/// The overlay owns the space around the image so the outside handles and
+/// their dark keylines are fully visible even when the crop is the full image.
+class _CropFramePainter extends CustomPainter {
+  _CropFramePainter(
+      {required this.imageRect,
+      required this.selection,
+      required this.gridOpacity})
+      : super(repaint: gridOpacity);
+  final Rect imageRect;
+  final Rect selection;
+  final Animation<double> gridOpacity;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (imageRect.isEmpty) return;
+    final crop = Rect.fromLTRB(
+      imageRect.left + selection.left * imageRect.width,
+      imageRect.top + selection.top * imageRect.height,
+      imageRect.left + selection.right * imageRect.width,
+      imageRect.top + selection.bottom * imageRect.height,
+    );
+    final shade = Path()
+      ..fillType = PathFillType.evenOdd
+      ..addRect(imageRect)
+      ..addRect(crop);
+    canvas.drawPath(shade, Paint()..color = Colors.black54);
+
+    final strength = gridOpacity.value;
+    if (strength > 0) {
+      final thirds = Path();
+      for (var i = 1; i < 3; i++) {
+        final x = crop.left + crop.width * i / 3;
+        final y = crop.top + crop.height * i / 3;
+        thirds
+          ..moveTo(x, crop.top)
+          ..lineTo(x, crop.bottom)
+          ..moveTo(crop.left, y)
+          ..lineTo(crop.right, y);
+      }
+      final pen = Paint()..style = PaintingStyle.stroke;
+      canvas.drawPath(
+          thirds,
+          pen
+            ..strokeWidth = 1.5
+            ..color = Colors.black.withValues(alpha: .50 * strength));
+      canvas.drawPath(
+          thirds,
+          pen
+            ..strokeWidth = .7
+            ..color = Colors.white.withValues(alpha: .92 * strength));
+    }
+
+    final pen = Paint()..style = PaintingStyle.stroke;
+    canvas.drawRect(
+        crop,
+        pen
+          ..strokeWidth = 2.5
+          ..color = Colors.black87);
+    canvas.drawRect(
+        crop,
+        pen
+          ..strokeWidth = 1
+          ..color = Colors.white);
+    final outer = crop.inflate(3);
+    final armX = math.min(16.0, outer.width / 4);
+    final armY = math.min(16.0, outer.height / 4);
+    final depth = math.min(4.0, outer.shortestSide / 4);
+    final handles = Path();
+    for (final y in [outer.top, outer.bottom - depth]) {
+      for (final x in [
+        outer.left,
+        crop.center.dx - armX / 2,
+        outer.right - armX
+      ]) {
+        handles.addRect(Rect.fromLTWH(x, y, armX, depth));
+      }
+    }
+    for (final x in [outer.left, outer.right - depth]) {
+      for (final y in [
+        outer.top,
+        crop.center.dy - armY / 2,
+        outer.bottom - armY
+      ]) {
+        handles.addRect(Rect.fromLTWH(x, y, depth, armY));
+      }
+    }
+    canvas.drawPath(
+        handles,
+        pen
+          ..strokeWidth = 1.5
+          ..color = Colors.black87);
+    canvas.drawPath(handles, Paint()..color = Colors.white);
+  }
+
+  @override
+  bool shouldRepaint(covariant _CropFramePainter old) =>
+      old.imageRect != imageRect ||
+      old.selection != selection ||
+      old.gridOpacity != gridOpacity;
 }

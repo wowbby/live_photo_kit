@@ -3,108 +3,17 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:live_photo_kit/src/media/media_asset.dart';
-import 'package:live_photo_kit/src/media/media_bridge.dart';
 import 'package:live_photo_kit/src/media/photo_edit.dart';
-import 'package:live_photo_kit/src/ui/photo_editor_screen.dart';
 
-class _EditorBridge extends MediaBridge {
-  _EditorBridge(this.root);
-  final Directory root;
-
-  @override
-  Future<Directory> exportDirectory() async => root;
-}
-
-Finder control(String name) => find.byKey(Key('editor-$name'));
+import 'support/photo_editor_fixture.dart';
 
 void main() {
-  late Directory root;
-  late MediaAsset original;
+  late EditorFixture fixture;
   setUp(() async {
-    root = await Directory.systemTemp.createTemp('photo-toolbar-');
-    final recorder = ui.PictureRecorder();
-    Canvas(recorder).drawColor(Colors.blue, BlendMode.src);
-    final picture = recorder.endRecording();
-    final image = await picture.toImage(80, 40);
-    final data = await image.toByteData(format: ui.ImageByteFormat.png);
-    image.dispose();
-    picture.dispose();
-    final file = await File('${root.path}/source.png')
-        .writeAsBytes(data!.buffer.asUint8List());
-    original = MediaAsset.fromMap({
-      'assetId': 'sample',
-      'format': 'still',
-      'status': 'still',
-      'stillPath': file.path,
-      'resources': [
-        {
-          'path': file.path,
-          'name': 'sample.png',
-          'role': 'originalPhoto',
-          'mimeType': 'image/png',
-          'isOriginal': true,
-          'bytes': await file.length(),
-        }
-      ]
-    });
+    fixture = EditorFixture();
+    await fixture.create();
   });
-  tearDown(() => root.delete(recursive: true));
-
-  Future<void> waitFor(WidgetTester tester, bool Function() condition) async {
-    for (var i = 0; i < 100 && !condition(); i++) {
-      await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)));
-      await tester.pump(const Duration(milliseconds: 30));
-    }
-    expect(condition(), isTrue);
-  }
-
-  Future<void> open(
-    WidgetTester tester, {
-    required Size size,
-    required EdgeInsets insets,
-    required double textScale,
-    ValueChanged<PhotoEditResult?>? onResult,
-  }) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = size;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(MaterialApp(
-      builder: (context, child) => MediaQuery(
-        data: MediaQuery.of(context).copyWith(
-          padding: insets,
-          viewPadding: insets,
-          textScaler: TextScaler.linear(textScale),
-        ),
-        child: child!,
-      ),
-      home: Builder(
-          builder: (context) => Scaffold(
-                  body: TextButton(
-                onPressed: () async {
-                  final result = await Navigator.push<PhotoEditResult>(
-                      context,
-                      MaterialPageRoute(
-                        builder: (_) => PhotoEditorScreen(
-                          bridge: _EditorBridge(root),
-                          selected: const SelectedAsset(
-                              id: 'sample', name: 'sample.png'),
-                          original: original,
-                        ),
-                      ));
-                  onResult?.call(result);
-                },
-                child: const Text('Open editor'),
-              ))),
-    ));
-    await tester.tap(find.text('Open editor'));
-    await tester.pump();
-    await waitFor(tester, () => control('canvas').evaluate().isNotEmpty);
-    await tester.pumpAndSettle();
-  }
-
+  tearDown(() => fixture.dispose());
   for (final (name, size, insets, textScale) in [
     (
       'compact portrait',
@@ -122,7 +31,8 @@ void main() {
     testWidgets(
         '$name respects safe areas and keeps tools reachable at large text',
         (tester) async {
-      await open(tester, size: size, insets: insets, textScale: textScale);
+      await fixture.open(tester,
+          size: size, insets: insets, textScale: textScale);
       final safe = insets.deflateRect(Offset.zero & size);
       final cancel = tester.getRect(control('cancel'));
       final apply = tester.getRect(control('apply'));
@@ -171,7 +81,7 @@ void main() {
       'undo and redo affect the file returned by the bottom confirmation',
       (tester) async {
     PhotoEditResult? output;
-    await open(tester,
+    await fixture.open(tester,
         size: const Size(390, 760),
         insets: const EdgeInsets.symmetric(vertical: 22),
         textScale: 1,
@@ -197,18 +107,18 @@ void main() {
     await tester.tap(find.byTooltip('撤销'));
     await tester.pump();
     await tester.tap(control('apply'));
-    await waitFor(tester, () => output != null);
+    await fixture.waitFor(tester, () => output != null);
     expect(output!.recipe.quarterTurns, 1);
     expect([output!.width, output!.height], [40, 80]);
     expect(File(output!.path).lengthSync(), output!.bytes);
-    expect(output!.path, isNot(original.stillPath));
+    expect(output!.path, isNot(fixture.original.stillPath));
   });
 
   testWidgets(
       'default canvas drag leaves the source untouched and cancel returns immediately',
       (tester) async {
     var returned = false;
-    await open(tester,
+    await fixture.open(tester,
         size: const Size(390, 760),
         insets: EdgeInsets.zero,
         textScale: 1, onResult: (result) {
@@ -223,7 +133,8 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('放弃本次修改？'), findsNothing);
     expect(returned, isTrue);
-    expect(root.listSync().whereType<File>().single.path, original.stillPath);
+    expect(fixture.root.listSync().whereType<File>().single.path,
+        fixture.original.stillPath);
   });
 
   for (final systemBack in [false, true]) {
@@ -231,12 +142,12 @@ void main() {
         '${systemBack ? 'system back' : 'cancel'} exits a changed draft immediately',
         (tester) async {
       final results = <PhotoEditResult?>[];
-      await open(tester,
+      await fixture.open(tester,
           size: const Size(390, 760),
           insets: EdgeInsets.zero,
           textScale: 1,
           onResult: results.add);
-      final file = File(original.stillPath!);
+      final file = File(fixture.original.stillPath!);
       final before = file.readAsBytesSync();
       await tester.tap(control('rotate'));
       await tester.pump();
@@ -249,7 +160,8 @@ void main() {
       expect(find.byType(AlertDialog), findsNothing);
       expect(find.text('Open editor').hitTestable(), findsOneWidget);
       expect(results, [null]);
-      expect(root.listSync(recursive: true).whereType<File>().single.path,
+      expect(
+          fixture.root.listSync(recursive: true).whereType<File>().single.path,
           file.path);
       expect(file.readAsBytesSync(), before);
     });
