@@ -302,10 +302,36 @@ class MediaGridCheck extends StatelessWidget {
             border: checked ? null : Border.all(color: _emptyRing, width: 1.5),
           ),
           child: checked
-              ? const Icon(Icons.check, color: Colors.white, size: 16)
+              ? const CustomPaint(
+                  size: Size.square(24), painter: _AlbumCheckPainter())
               : null,
         ),
       );
+}
+
+class _AlbumCheckPainter extends CustomPainter {
+  const _AlbumCheckPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    canvas.save();
+    canvas.scale(size.width / 24, size.height / 24);
+    final check = Path()
+      ..moveTo(6.7, 11.9)
+      ..lineTo(10.6, 15.8)
+      ..lineTo(18, 8.4);
+    canvas.drawPath(
+        check,
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = 1.8
+          ..strokeJoin = StrokeJoin.round
+          ..color = Colors.white);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_AlbumCheckPainter oldDelegate) => false;
 }
 
 /// A rounded inward edge keeps the middle of the thumbnail available for preview.

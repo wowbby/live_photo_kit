@@ -53,7 +53,7 @@ void main() {
       expect(tester.widget<MediaSelectionBackdrop>(area).order, order);
       expect(tester.widget<MediaGridCheck>(icon).checked, order != null);
       final check =
-          find.descendant(of: icon, matching: find.byIcon(Icons.check));
+          find.descendant(of: icon, matching: find.byType(CustomPaint));
       expect(check, order == null ? findsNothing : findsOneWidget);
       final style = tester
           .widget<Container>(
@@ -65,7 +65,7 @@ void main() {
         return;
       }
       expect(style.color, const Color(0xff02c160));
-      expect(tester.widget<Icon>(check).color, Colors.white);
+      expect(tester.getSize(check), const Size.square(24));
       final index = find.descendant(of: area, matching: find.text('$order'));
       expect(index, findsOneWidget);
       final tileBounds = tester.getRect(find.byKey(ValueKey(a.id)));
