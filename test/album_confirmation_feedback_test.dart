@@ -70,9 +70,13 @@ class _Album {
             currentAlbumImages: true, embeddedInHostRoute: true));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
-    await tester.pump(const Duration(milliseconds: 201));
+    final check = find.byKey(const Key('album-select-photo')).hitTestable();
+    for (var frame = 0; frame < 30 && check.evaluate().isEmpty; frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(check, findsOneWidget);
     expect(tester.widget<FilledButton>(complete).onPressed, isNull);
-    await tester.tap(find.byKey(const Key('album-select-photo')));
+    await tester.tap(check);
     await tester.pump();
     expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
   }

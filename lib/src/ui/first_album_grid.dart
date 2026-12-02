@@ -8,15 +8,31 @@ import 'package:wechat_assets_picker/wechat_assets_picker.dart';
 import 'package:wechat_picker_library/wechat_picker_library.dart'
     show LocallyAvailableBuilder;
 
+import 'album_first_presentation.dart';
 import 'media_style.dart';
 
-/// The gallery always paints its real thumbnails, cloud progress and failures.
-/// On a cold first screen, an empty cell's selection control waits for its own
-/// image, independently of the other photos and videos.
+/// Embedded galleries keep the host transition and share the SDK's actual
+/// thumbnails. On iOS the first visible local frames appear together.
 mixin EmbeddedAlbumGridPresentation
     on DefaultAssetPickerBuilderDelegate<DefaultAssetPickerProvider> {
   bool get embeddedAlbum;
-  bool _presented = false;
+  bool _presented = false, _shownFirstFrames = false;
+  bool get _groupLocalFrames =>
+      embeddedAlbum && defaultTargetPlatform == TargetPlatform.iOS;
+
+  Widget groupAlbumCell(AssetEntity asset, Widget child) => _groupLocalFrames
+      ? AlbumFirstCell(key: ValueKey('first-cell-${asset.id}'), child: child)
+      : child;
+
+  @override
+  Widget assetGridItemSemanticsBuilder(
+          BuildContext context,
+          int index,
+          AssetEntity asset,
+          Widget child,
+          List<SpecialItemFinalized> specialItemsFinalized) =>
+      super.assetGridItemSemanticsBuilder(context, index, asset,
+          groupAlbumCell(asset, child), specialItemsFinalized);
 
   @override
   Duration get switchingPathDuration =>
@@ -26,9 +42,10 @@ mixin EmbeddedAlbumGridPresentation
       AssetEntityImageProvider(asset,
           isOriginal: false, thumbnailSize: gridThumbnailSize);
 
-  Widget firstAlbumSelection(AssetEntity asset, Widget child) => !embeddedAlbum
-      ? child
-      : FirstAlbumBadge(thumbnailKey: _thumbnail(asset), child: child);
+  Widget firstAlbumSelection(AssetEntity asset, Widget child) =>
+      !embeddedAlbum || _groupLocalFrames
+          ? child
+          : FirstAlbumBadge(thumbnailKey: _thumbnail(asset), child: child);
 
   @override
   Widget imageAndVideoItemBuilder(
@@ -40,6 +57,7 @@ mixin EmbeddedAlbumGridPresentation
       return original;
     }
     // Keep the SDK's local/iCloud availability check and its progress/error UI.
+    final progressBuilder = original.progressBuilder;
     return ColoredBox(
         color: MediaStyle.surface,
         child: LocallyAvailableBuilder(
@@ -47,7 +65,12 @@ mixin EmbeddedAlbumGridPresentation
           isOriginal: original.isOriginal,
           withSubtype: original.withSubtype,
           thumbnailOption: original.thumbnailOption,
-          progressBuilder: original.progressBuilder,
+          progressBuilder: progressBuilder == null
+              ? null
+              : (context, state, progress) {
+                  AlbumFirstCell.showIndependently(context);
+                  return progressBuilder(context, state, progress);
+                },
           builder: (context, asset) {
             final thumbnail = IosAlbumThumbnail(asset, gridThumbnailSize);
             return Stack(fit: StackFit.expand, children: [
@@ -56,8 +79,16 @@ mixin EmbeddedAlbumGridPresentation
                       image: thumbnail,
                       fit: BoxFit.cover,
                       excludeFromSemantics: true,
-                      errorBuilder: (context, _, __) =>
-                          failedItemBuilder(context))),
+                      frameBuilder: (context, child, frame, _) {
+                        if (frame != null) {
+                          AlbumFirstCell.thumbnailReady(context);
+                        }
+                        return child;
+                      },
+                      errorBuilder: (context, _, __) {
+                        AlbumFirstCell.showIndependently(context);
+                        return failedItemBuilder(context);
+                      })),
               if (asset.type == AssetType.image)
                 FutureBuilder(
                   future: thumbnail.imageFileType,
@@ -78,6 +109,19 @@ mixin EmbeddedAlbumGridPresentation
   Widget assetsGridBuilder(BuildContext context) {
     final grid = super.assetsGridBuilder(context);
     if (!embeddedAlbum || !provider.hasAssetsToDisplay) return grid;
+    if (_groupLocalFrames) {
+      return AlbumFirstPresentation(
+          album: provider.currentPath?.path.id,
+          insets: EdgeInsets.only(
+            top: MediaQuery.paddingOf(context).top +
+                (appBarPreferredSize?.height ?? kToolbarHeight),
+            bottom: MediaQuery.paddingOf(context).bottom + bottomSectionHeight,
+          ),
+          alreadyShown:
+              _shownFirstFrames || MediaQuery.accessibleNavigationOf(context),
+          onShown: () => _shownFirstFrames = true,
+          child: grid);
+    }
     return FirstAlbumGrid(
       album: provider.currentPath?.path.id,
       alreadyPresented:

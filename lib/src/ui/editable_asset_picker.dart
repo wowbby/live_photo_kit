@@ -742,7 +742,9 @@ class EditableAssetPickerDelegate
               '${asset.type == AssetType.video ? '视频' : '照片'} ${assetGridItemSemanticIndex(index, specialItemsFinalized)}，${assetFor(asset).name}',
           onTapHint: asset.type == AssetType.video ? '预览视频' : '预览照片',
           onTap: () => viewAsset(context, index, asset),
-          child: child,
+          child: assetFor(asset).displaysStatic
+              ? child
+              : groupAlbumCell(asset, child),
         ),
       ),
     );

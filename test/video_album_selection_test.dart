@@ -64,6 +64,12 @@ void main() {
     await tester.pumpAndSettle();
     final allowed = find.byKey(const ValueKey('video-select-allowed'));
     final long = find.byKey(const ValueKey('video-select-long'));
+    for (var frame = 0;
+        frame < 30 && long.hitTestable().evaluate().isEmpty;
+        frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+    }
+    expect(long.hitTestable(), findsOneWidget);
     int? order(Finder corner) =>
         tester.widget<MediaSelectionCorner>(corner).order;
     int? shade(String id) => tester
