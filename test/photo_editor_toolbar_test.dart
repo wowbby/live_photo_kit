@@ -225,4 +225,33 @@ void main() {
     expect(returned, isTrue);
     expect(root.listSync().whereType<File>().single.path, original.stillPath);
   });
+
+  for (final systemBack in [false, true]) {
+    testWidgets(
+        '${systemBack ? 'system back' : 'cancel'} exits a changed draft immediately',
+        (tester) async {
+      final results = <PhotoEditResult?>[];
+      await open(tester,
+          size: const Size(390, 760),
+          insets: EdgeInsets.zero,
+          textScale: 1,
+          onResult: results.add);
+      final file = File(original.stillPath!);
+      final before = file.readAsBytesSync();
+      await tester.tap(control('rotate'));
+      await tester.pump();
+      if (systemBack) {
+        await tester.binding.handlePopRoute();
+      } else {
+        await tester.tap(control('cancel'));
+      }
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(find.text('Open editor').hitTestable(), findsOneWidget);
+      expect(results, [null]);
+      expect(root.listSync(recursive: true).whereType<File>().single.path,
+          file.path);
+      expect(file.readAsBytesSync(), before);
+    });
+  }
 }

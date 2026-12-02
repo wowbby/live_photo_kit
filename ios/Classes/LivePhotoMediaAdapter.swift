@@ -71,6 +71,7 @@ final class LivePhotoMediaAdapter {
     private weak var presentedController: UIViewController?
     // UIKit and replies are main-thread-owned; resource state is worker-owned.
     private let currentImages = CurrentAlbumImageExport()
+    private let gridThumbnails = LocalAlbumGridThumbnails()
     private var disposed = false
     private var workerDisposed = false
     private var activeResults: [UUID: FlutterResult] = [:]
@@ -99,6 +100,7 @@ final class LivePhotoMediaAdapter {
         channel.setMethodCallHandler(nil)
         captureCoordinator.dispose()
         currentImages.dispose()
+        gridThumbnails.dispose()
         let callbacks = Array(activeResults.values)
         activeResults.removeAll()
         callbacks.forEach { $0(error("unavailable", "媒体插件已关闭，请重新打开。")) }
@@ -132,6 +134,16 @@ final class LivePhotoMediaAdapter {
     private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         let args = call.arguments as? [String: Any] ?? [:]
         switch call.method {
+        case "readLocalAlbumGridThumbnail":
+            guard let id = args["assetId"] as? String, let pixels = args["pixelSize"] as? Int else {
+                result(nil); return
+            }
+            gridThumbnails.read(assetID: id, pixels: pixels, clientID: args["requestId"] as? Int) { data in
+                result(data.map { FlutterStandardTypedData(bytes: $0) })
+            }
+        case "cancelLocalAlbumGridThumbnail":
+            if let id = args["requestId"] as? Int { gridThumbnails.cancel(clientID: id) }
+            result(nil)
         case "capturePhoto":
             guard !previewPresented else {
                 result(error("busy", "请先关闭当前媒体预览。")); return

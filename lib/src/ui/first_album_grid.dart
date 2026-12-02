@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -9,6 +8,8 @@ import 'package:wechat_picker_library/wechat_picker_library.dart'
     show LocallyAvailableBuilder;
 
 import 'album_first_presentation.dart';
+import 'album_grid_size.dart';
+import 'ios_album_thumbnail.dart';
 import 'media_style.dart';
 
 /// Embedded galleries keep the host transition and share the SDK's actual
@@ -51,47 +52,53 @@ mixin EmbeddedAlbumGridPresentation
   Widget imageAndVideoItemBuilder(
       BuildContext context, int index, AssetEntity asset) {
     final original = super.imageAndVideoItemBuilder(context, index, asset);
-    if (!embeddedAlbum ||
-        defaultTargetPlatform != TargetPlatform.iOS ||
+    if (defaultTargetPlatform == TargetPlatform.android) {
+      // The upstream StatefulWidget retains its first Image in the State. A
+      // new physical-size bucket must also replace that image after resizing.
+      return KeyedSubtree(key: ValueKey(gridThumbnailSize), child: original);
+    }
+    if (defaultTargetPlatform != TargetPlatform.iOS ||
         original is! LocallyAvailableBuilder) {
       return original;
     }
-    // Keep the SDK's local/iCloud availability check and its progress/error UI.
     final progressBuilder = original.progressBuilder;
     return ColoredBox(
-        color: MediaStyle.surface,
-        child: LocallyAvailableBuilder(
-          asset: asset,
-          isOriginal: original.isOriginal,
-          withSubtype: original.withSubtype,
-          thumbnailOption: original.thumbnailOption,
-          progressBuilder: progressBuilder == null
-              ? null
-              : (context, state, progress) {
-                  AlbumFirstCell.showIndependently(context);
-                  return progressBuilder(context, state, progress);
-                },
-          builder: (context, asset) {
-            final thumbnail = IosAlbumThumbnail(asset, gridThumbnailSize);
-            return Stack(fit: StackFit.expand, children: [
+      color: MediaStyle.surface,
+      child: LayoutBuilder(builder: (context, bounds) {
+        final size = albumGridThumbnailSize(
+            bounds.maxWidth, MediaQuery.devicePixelRatioOf(context));
+        final thumbnail = IosAlbumThumbnail(asset, size);
+        return IosAlbumThumbnailOwner(
+            thumbnail: thumbnail,
+            child: Stack(fit: StackFit.expand, children: [
               RepaintBoundary(
                   child: Image(
-                      image: thumbnail,
-                      fit: BoxFit.cover,
-                      excludeFromSemantics: true,
-                      frameBuilder: (context, child, frame, _) {
-                        if (frame != null) {
-                          AlbumFirstCell.thumbnailReady(context);
-                        }
-                        return child;
-                      },
-                      errorBuilder: (context, _, __) {
-                        AlbumFirstCell.showIndependently(context);
-                        return failedItemBuilder(context);
-                      })),
+                image: thumbnail,
+                fit: BoxFit.cover,
+                excludeFromSemantics: true,
+                frameBuilder: (context, child, frame, _) {
+                  if (frame != null) AlbumFirstCell.thumbnailReady(context);
+                  return child;
+                },
+                loadingBuilder: (context, child, cloud) {
+                  if (cloud == null) return child;
+                  AlbumFirstCell.showIndependently(context);
+                  return progressBuilder?.call(
+                          context,
+                          PMRequestState.loading,
+                          cloud.cumulativeBytesLoaded /
+                              (cloud.expectedTotalBytes ?? 100)) ??
+                      child;
+                },
+                errorBuilder: (context, _, __) {
+                  AlbumFirstCell.showIndependently(context);
+                  return failedItemBuilder(context);
+                },
+              )),
               if (asset.type == AssetType.image)
                 FutureBuilder(
-                  future: thumbnail.imageFileType,
+                  future: AssetEntityImageProvider(asset, isOriginal: false)
+                      .imageFileType,
                   builder: (context, snapshot) =>
                       snapshot.data == ImageFileType.gif
                           ? gifIndicator(context, asset)
@@ -100,13 +107,33 @@ mixin EmbeddedAlbumGridPresentation
               if (asset.type == AssetType.video) videoIndicator(context, asset),
               if (enableLivePhoto && asset.isLivePhoto)
                 buildLivePhotoIndicator(context, asset),
-            ]);
-          },
-        ));
+            ]));
+      }),
+    );
   }
+
+  ThumbnailSize? _androidThumbnailSize;
+  @override
+  ThumbnailSize get gridThumbnailSize =>
+      _androidThumbnailSize ?? super.gridThumbnailSize;
 
   @override
   Widget assetsGridBuilder(BuildContext context) {
+    if (defaultTargetPlatform != TargetPlatform.android) {
+      return _albumGrid(context);
+    }
+    return LayoutBuilder(builder: (context, bounds) {
+      final edge =
+          (bounds.maxWidth - (gridCount - 1) * itemSpacing) / gridCount;
+      // The upstream grid and our pending badge derive their cache keys from
+      // this same delegate getter, including after a resize.
+      _androidThumbnailSize =
+          albumGridThumbnailSize(edge, MediaQuery.devicePixelRatioOf(context));
+      return _albumGrid(context);
+    });
+  }
+
+  Widget _albumGrid(BuildContext context) {
     final grid = super.assetsGridBuilder(context);
     if (!embeddedAlbum || !provider.hasAssetsToDisplay) return grid;
     if (_groupLocalFrames) {
@@ -136,33 +163,6 @@ mixin EmbeddedAlbumGridPresentation
       },
       child: grid,
     );
-  }
-}
-
-/// PhotoKit has already encoded this request as a JPEG thumbnail, regardless
-/// of the original's format. The inherited key matches the SDK grid/preview
-/// cache. GIF detection separately reads the original file metadata.
-class IosAlbumThumbnail extends AssetEntityImageProvider {
-  const IosAlbumThumbnail(super.entity, ThumbnailSize size)
-      : super(isOriginal: false, thumbnailSize: size);
-
-  @override
-  ImageStreamCompleter loadImage(
-          AssetEntityImageProvider key, ImageDecoderCallback decode) =>
-      MultiFrameImageStreamCompleter(codec: _load(decode), scale: 1);
-
-  Future<ui.Codec> _load(ImageDecoderCallback decode) async {
-    try {
-      final data = await entity.thumbnailDataWithOption(
-          ThumbnailOption.ios(size: thumbnailSize!, format: thumbnailFormat));
-      if (data == null) {
-        throw StateError('Unable to read thumbnail for ${entity.id}');
-      }
-      return await decode(await ui.ImmutableBuffer.fromUint8List(data));
-    } catch (_) {
-      scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(this));
-      rethrow;
-    }
   }
 }
 

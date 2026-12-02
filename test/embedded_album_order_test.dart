@@ -1,76 +1,15 @@
 import 'dart:convert';
 import 'dart:io';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:live_photo_kit/src/api/photo_picker_options.dart';
 import 'package:live_photo_kit/src/api/video_asset_picker.dart';
-import 'package:live_photo_kit/src/media/media_asset.dart';
-import 'package:live_photo_kit/src/media/media_bridge.dart';
 import 'package:live_photo_kit/src/ui/photo_preview_screen.dart';
 import 'package:wechat_assets_picker/wechat_assets_picker.dart';
 
-class _Photos extends MediaBridge {
-  @override
-  String get platform => 'ios';
-  @override
-  Future<MediaAsset> inspect(String id, {bool refresh = false}) async =>
-      MediaAsset.fromMap({'assetId': id});
-}
-
-class _Library {
-  _Library(this.total, this.video);
-  final int total;
-  final bool video;
-  final pages = <int>[];
-  final reads = <String>[];
-  String id(int i) => '${video ? 'video' : 'photo'}-$i';
-
-  Map<String, Object> range(int start, int end) => {
-        'data': [
-          for (var i = start; i < math.min(total, end); i++)
-            {
-              'id': id(i),
-              'type': video ? 2 : 1,
-              'width': 32,
-              'height': 32,
-              'duration': video ? 7 : 0,
-              'title': '${id(i)}.${video ? 'mp4' : 'jpg'}'
-            },
-        ]
-      };
-  Future<dynamic> call(MethodCall call) async {
-    switch (call.method) {
-      case 'requestPermissionExtend':
-        return PermissionState.authorized.index;
-      case 'getAssetPathList':
-        return {
-          'data': [
-            {'id': 'all', 'name': '最近项目', 'isAll': true, 'assetCount': total}
-          ]
-        };
-      case 'getAssetCountFromPath':
-        return total;
-      case 'getAssetListPaged':
-        final page = call.arguments['page'] as int;
-        final size = call.arguments['size'] as int;
-        pages.add(page);
-        return range(page * size, (page + 1) * size);
-      case 'getAssetListRange':
-        return range(
-            call.arguments['start'] as int, call.arguments['end'] as int);
-      case 'isLocallyAvailable':
-        reads.add(call.arguments['id'] as String);
-        return true;
-      case 'getThumb':
-        return base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC'
-            'AAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
-    }
-    return null;
-  }
-}
+import 'support/mock_grid_library.dart';
 
 void main() {
   for (final video in [false, true]) {
@@ -80,15 +19,24 @@ void main() {
           (tester) async {
         await tester.binding.setSurfaceSize(const Size(390, 780));
         addTearDown(() => tester.binding.setSurfaceSize(null));
-        final lib = _Library(count, video);
+        final lib = TestPhotoLibrary(count, video);
         const channel = MethodChannel('com.fluttercandies/photo_manager');
         final messenger = tester.binding.defaultBinaryMessenger;
+        const gridChannel = MethodChannel('live_photo_kit/media');
+        messenger.setMockMethodCallHandler(gridChannel, (call) async {
+          if (call.method != 'readLocalAlbumGridThumbnail') return null;
+          lib.reads.add(call.arguments['assetId'] as String);
+          return base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC'
+              'AAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+        });
+        addTearDown(
+            () => messenger.setMockMethodCallHandler(gridChannel, null));
         messenger.setMockMethodCallHandler(channel, lib.call);
         addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
         const home = Key('home');
         await tester.pumpWidget(const MaterialApp(home: Scaffold(key: home)));
         final ctx = tester.element(find.byKey(home));
-        final bridge = _Photos();
+        final bridge = TestAlbumBridge();
         final Future<String?> result = video
             ? selectVideoReference(ctx,
                 embeddedInHostRoute: true, validate: (_) async => null)

@@ -1,13 +1,16 @@
 import 'dart:async';
 import 'dart:convert';
-import 'dart:typed_data';
+import 'dart:io';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:live_photo_kit/src/ui/media_style.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:live_photo_kit/src/ui/first_album_grid.dart';
+import 'package:live_photo_kit/src/ui/ios_album_thumbnail.dart';
+import 'package:live_photo_kit/src/ui/album_grid_size.dart';
 import 'package:wechat_assets_picker/wechat_assets_picker.dart';
 
 class _Visit {
@@ -56,11 +59,23 @@ class _Visit {
 }
 
 class _Asset extends AssetEntity {
-  _Asset(String id, int type)
+  _Asset(String id, int type, {this.local = true})
       : super(id: id, typeInt: type, width: 10, height: 10);
   final titleRead = Completer<String>();
   final titleRequests = <String>[];
   final thumbRequests = <ThumbnailOption>[];
+  final availabilityChecks = <bool>[];
+  final bool local;
+  final progress = <PMProgressHandler?>[];
+  @override
+  Future<bool> isLocallyAvailable(
+      {bool isOrigin = false,
+      bool withSubtype = false,
+      PMDarwinAVFileType? darwinFileType}) async {
+    availabilityChecks.add(isOrigin);
+    return local;
+  }
+
   @override
   Future<String> get titleAsync {
     titleRequests.add(id);
@@ -71,6 +86,7 @@ class _Asset extends AssetEntity {
   Future<Uint8List?> thumbnailDataWithOption(ThumbnailOption option,
       {PMProgressHandler? progressHandler, PMCancelToken? cancelToken}) async {
     thumbRequests.add(option);
+    progress.add(progressHandler);
     return base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC'
         'AAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
   }
@@ -212,50 +228,164 @@ void main() {
     expect(accessible.batches, 0);
   });
 
+  const channel = MethodChannel('live_photo_kit/media');
+  final png = base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC'
+      'AAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+
+  test('four-column grid requests physical pixels in bounded reusable sizes',
+      () {
+    expect(albumGridThumbnailSize(96.5, 3), const ThumbnailSize.square(320));
+    expect(albumGridThumbnailSize(99.75, 3), const ThumbnailSize.square(320));
+    expect(albumGridThumbnailSize(96, 2), const ThumbnailSize.square(192));
+    expect(albumGridThumbnailSize(480, 3), const ThumbnailSize.square(768));
+  });
+
   for (final type in [AssetType.image, AssetType.video]) {
     testWidgets(
-        'iOS ${type.name} thumbnail begins before the original title is available and reuses the SDK cache',
+        'iOS ${type.name} shows and caches one local sharp cover without original or filename reads',
         (tester) async {
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final calls = <MethodCall>[];
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        calls.add(call);
+        return png;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
       await tester.runAsync(() async {
-        final asset = _Asset('blocked-title-${type.name}', type.index);
-        const size = ThumbnailSize.square(200);
-        final fast = IosAlbumThumbnail(asset, size);
-        final standard = AssetEntityImageProvider(asset,
-            isOriginal: false, thumbnailSize: size);
-        expect(fast, standard);
-        expect(standard, fast);
-        expect(fast.hashCode, standard.hashCode);
-        // Resolve through the real Flutter decoder and image cache.
-        final imageMetadata =
-            type == AssetType.image ? fast.imageFileType : null;
-        final frame = Completer<void>();
-        final stream = fast.resolve(ImageConfiguration.empty);
-        final listener = ImageStreamListener((image, _) {
-          image.dispose();
-          if (!frame.isCompleted) frame.complete();
-        },
-            onError: (Object err, StackTrace? trace) =>
-                frame.completeError(err, trace));
-        stream.addListener(listener);
-        try {
-          await frame.future.timeout(const Duration(seconds: 5));
-          expect(asset.titleRead.isCompleted, false);
-          expect(asset.thumbRequests.single.size, size);
-          expect(asset.thumbRequests.single.format, ThumbnailFormat.jpeg);
-          expect(asset.titleRequests.length, type == AssetType.image ? 1 : 0);
-          final previewCache =
-              PaintingBinding.instance.imageCache.statusForKey(standard);
-          expect(previewCache.keepAlive, true);
-          asset.titleRead.complete('original.GIF');
-          if (imageMetadata != null) {
-            expect(await imageMetadata.timeout(const Duration(seconds: 5)),
-                ImageFileType.gif);
-          }
-        } finally {
-          stream.removeListener(listener);
-          await fast.evict();
-        }
+        final asset = _Asset('local-${type.name}', type.index);
+        const size = ThumbnailSize.square(320);
+        final thumbnail = IosAlbumThumbnail(asset, size);
+        await _readFrame(thumbnail);
+        await _readFrame(IosAlbumThumbnail(asset, size));
+        expect(calls.single.method, 'readLocalAlbumGridThumbnail');
+        expect(calls.single.arguments,
+            {'assetId': asset.id, 'pixelSize': 320, 'requestId': isA<int>()});
+        expect(asset.thumbRequests, isEmpty);
+        expect(asset.availabilityChecks, isEmpty);
+        expect(asset.titleRequests, isEmpty);
+        expect(IosAlbumThumbnail.cachedCover(asset), thumbnail);
+        expect(
+            IosAlbumThumbnail.cachedCover(_Asset(asset.id, type.index)), isNull,
+            reason:
+                'A freshly enumerated edit cannot reuse the previous Photos rendition');
+        expect(
+            thumbnail,
+            isNot(AssetEntityImageProvider(asset,
+                isOriginal: false, thumbnailSize: size)));
+        await thumbnail.evict();
       });
     });
+  }
+
+  testWidgets(
+      'a failed decode is evicted so the same asset can return a correct thumbnail',
+      (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    int reads = 0;
+    messenger.setMockMethodCallHandler(channel,
+        (_) async => ++reads == 1 ? Uint8List.fromList([1, 2, 3]) : png);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.runAsync(() async {
+      final asset = _Asset('recovered', AssetType.video.index);
+      final thumbnail =
+          IosAlbumThumbnail(asset, const ThumbnailSize.square(320));
+      await expectLater(_readFrame(thumbnail), throwsA(anything));
+      expect(IosAlbumThumbnail.cachedCover(asset), isNull);
+      await _readFrame(thumbnail);
+      expect(reads, 2);
+      expect(IosAlbumThumbnail.cachedCover(asset), thumbnail);
+      await thumbnail.evict();
+    });
+  });
+
+  testWidgets(
+      'last mounted cell cancels a pending native read and reentry can retry',
+      (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final requests = <int, Completer<Uint8List?>>{};
+    final cancelled = <int>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final id = call.arguments['requestId'] as int;
+      if (call.method == 'readLocalAlbumGridThumbnail') {
+        final result = Completer<Uint8List?>();
+        requests[id] = result;
+        return result.future;
+      }
+      cancelled.add(id);
+      requests[id]!.complete(null);
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final asset = _Asset('scrolled', AssetType.image.index);
+    final thumbnail = IosAlbumThumbnail(asset, const ThumbnailSize.square(320));
+    Widget cells(int count) => Directionality(
+        textDirection: TextDirection.ltr,
+        child: Row(children: [
+          for (int i = 0; i < count; i++)
+            IosAlbumThumbnailOwner(
+                key: ValueKey(i),
+                thumbnail: thumbnail,
+                child: Image(image: thumbnail)),
+        ]));
+    await tester.pumpWidget(cells(2));
+    await tester.pump();
+    expect(requests, hasLength(1));
+    await tester.pumpWidget(cells(1));
+    expect(cancelled, isEmpty);
+    await tester.pumpWidget(cells(0));
+    await tester.pump();
+    expect(cancelled, [requests.keys.single]);
+    expect(asset.availabilityChecks, isEmpty);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(cells(1));
+    await tester.pump();
+    expect(requests, hasLength(2));
+    expect(requests.keys.last, isNot(cancelled.first));
+    await tester.pumpWidget(cells(0));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'cloud miss reads one final aspect-fill thumbnail with progress and no original',
+      (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.runAsync(() async {
+      final asset = _Asset('cloud', AssetType.image.index, local: false);
+      final thumbnail =
+          IosAlbumThumbnail(asset, const ThumbnailSize.square(320));
+      final chunks = <ImageChunkEvent>[];
+      await _readFrame(thumbnail, onChunk: chunks.add);
+      expect(chunks, isNotEmpty);
+      expect(asset.availabilityChecks, [false]);
+      expect(asset.progress.single, isNotNull);
+      final option = asset.thumbRequests.single;
+      expect(option.size, const ThumbnailSize.square(320));
+      expect(option.toMap()['resizeContentMode'], ResizeContentMode.fill.index);
+      expect(
+          option.toMap()['deliveryMode'], DeliveryMode.highQualityFormat.index);
+      expect(option.toMap()['resizeMode'], ResizeMode.exact.index);
+      await thumbnail.evict();
+    });
+  }, skip: !Platform.isMacOS && !Platform.isIOS);
+}
+
+Future<void> _readFrame(ImageProvider provider,
+    {ImageChunkListener? onChunk}) async {
+  final frame = Completer<void>();
+  final stream = provider.resolve(ImageConfiguration.empty);
+  final listener = ImageStreamListener((info, _) {
+    info.dispose();
+    if (!frame.isCompleted) frame.complete();
+  },
+      onChunk: onChunk,
+      onError: (Object e, StackTrace? s) => frame.completeError(e, s));
+  stream.addListener(listener);
+  try {
+    await frame.future.timeout(const Duration(seconds: 5));
+  } finally {
+    stream.removeListener(listener);
   }
 }

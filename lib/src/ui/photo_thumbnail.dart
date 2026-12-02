@@ -8,6 +8,8 @@ import 'package:wechat_assets_picker/wechat_assets_picker.dart';
 
 import '../media/media_asset.dart';
 import '../media/media_bridge.dart';
+import 'album_grid_size.dart';
+import 'ios_album_thumbnail.dart';
 import 'media_style.dart';
 
 class PhotoThumbnail extends StatelessWidget {
@@ -77,13 +79,25 @@ class PhotoThumbnail extends StatelessWidget {
         },
       );
 
-  AssetEntityImageProvider? _cachedAlbumCover() {
+  ImageProvider? _cachedAlbumCover() {
     final entity = selected.entity;
     if (entity == null) return null;
-    final provider = AssetEntityImageProvider(entity,
-        isOriginal: false, thumbnailSize: defaultAssetGridPreviewSize);
-    final status = PaintingBinding.instance.imageCache.statusForKey(provider);
-    return status.keepAlive || status.live ? provider : null;
+    final current = IosAlbumThumbnail.cachedCover(entity);
+    if (current != null) return current;
+    for (final size in [
+      for (final edge in albumGridPixelEdges.reversed)
+        ThumbnailSize.square(edge),
+      defaultAssetGridPreviewSize,
+    ]) {
+      final provider = AssetEntityImageProvider(entity,
+          isOriginal: false, thumbnailSize: size);
+      if (PaintingBinding.instance.imageCache
+          .statusForKey(provider)
+          .keepAlive) {
+        return provider;
+      }
+    }
+    return null;
   }
 
   ImageProvider _fileProvider(

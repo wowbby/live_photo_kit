@@ -32,16 +32,13 @@ class PhotoEditorScreen extends StatefulWidget {
 
 class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
   final _service = PhotoEditorService();
-  late final _initial = widget.initialEdit?.recipe ?? PhotoEditRecipe();
-  late PhotoEditRecipe _recipe = _initial;
+  late PhotoEditRecipe _recipe = widget.initialEdit?.recipe ?? PhotoEditRecipe();
   final _undo = <PhotoEditRecipe>[];
   final _redo = <PhotoEditRecipe>[];
   ui.Image? _image;
   String? _error;
   bool _loading = true;
   bool _saving = false;
-  bool _allowPop = false;
-  bool _askingToLeave = false;
   _Tool? _tool;
   Color _color = Colors.red;
   double _brush = .012;
@@ -116,34 +113,10 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
     });
   }
 
-  Future<void> _cancel() async {
-    if (_saving || _askingToLeave) return;
-    _askingToLeave = true;
-    final changed = !identical(_recipe, _initial);
-    final discard = !changed ||
-        await showDialog<bool>(
-              context: context,
-              builder: (context) => Theme(
-                  data: MediaStyle.theme,
-                  child: AlertDialog(
-                    title: const Text('放弃本次修改？'),
-                    content: const Text('照片会保留进入编辑器前的版本。'),
-                    actions: [
-                      TextButton(
-                          onPressed: () => Navigator.pop(context, false),
-                          child: const Text('继续编辑')),
-                      TextButton(
-                          onPressed: () => Navigator.pop(context, true),
-                          child: const Text('放弃修改')),
-                    ],
-                  )),
-            ) ==
-            true;
-    _askingToLeave = false;
-    if (!mounted || !discard) return;
-    setState(() => _allowPop = true);
-    await WidgetsBinding.instance.endOfFrame;
-    if (mounted) Navigator.pop(context);
+  void _cancel() {
+    if (!_saving && ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.pop(context);
+    }
   }
 
   Future<void> _apply() async {
@@ -157,9 +130,6 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
           asset: widget.original,
           recipe: _recipe,
           directory: await widget.bridge.editDirectory());
-      if (!mounted) return;
-      setState(() => _allowPop = true);
-      await WidgetsBinding.instance.endOfFrame;
       if (mounted) Navigator.pop(context, result);
     } catch (error) {
       if (mounted) {
@@ -727,11 +697,8 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen> {
       data: MediaStyle.theme,
       child: AnnotatedRegion<SystemUiOverlayStyle>(
         value: SystemUiOverlayStyle.light,
-        child: PopScope(
-          canPop: _allowPop,
-          onPopInvokedWithResult: (didPop, result) {
-            if (!didPop) _cancel();
-          },
+        child: PopScope<PhotoEditResult>(
+          canPop: !_saving,
           child: Scaffold(
             backgroundColor: Colors.black,
             resizeToAvoidBottomInset: false,
