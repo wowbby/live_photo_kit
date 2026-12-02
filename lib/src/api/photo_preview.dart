@@ -93,7 +93,6 @@ class PhotoPreview {
                   bridge: _SnapshotPreviewBridge(snapshots, sources),
                   assets: selected,
                   initialIndex: initialIndex,
-                  showResourceDetails: false,
                 )));
       });
     } catch (error) {
@@ -142,15 +141,15 @@ class PhotoPreview {
       if (!context.mounted) return;
       await Navigator.of(context).push<void>(MaterialPageRoute(
           builder: (_) => PhotoPreviewScreen(
-              bridge: _SnapshotPreviewBridge(
-                  {asset.assetId: asset}, {asset.assetId: portable}),
-              assets: [
-                SelectedAsset(
-                    id: asset.assetId,
-                    name: name,
-                    previewPath: image.absolute.path)
-              ],
-              showResourceDetails: false)));
+                bridge: _SnapshotPreviewBridge(
+                    {asset.assetId: asset}, {asset.assetId: portable}),
+                assets: [
+                  SelectedAsset(
+                      id: asset.assetId,
+                      name: name,
+                      previewPath: image.absolute.path)
+                ],
+              )));
     } catch (error) {
       throw _kitError(error);
     } finally {

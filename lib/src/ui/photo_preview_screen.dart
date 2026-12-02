@@ -8,7 +8,6 @@ import '../media/photo_edit.dart';
 import '../media/photo_preparation.dart';
 import 'photo_editor_screen.dart';
 import 'photo_thumbnail.dart';
-import 'resource_screen.dart';
 import 'recorded_video_preview.dart';
 import 'media_style.dart';
 
@@ -32,7 +31,7 @@ class PhotoPreviewScreen extends StatefulWidget {
     this.completionLabel = '完成',
     this.autoPlayOnEntry = true,
     this.editOnEntry = false,
-    this.showResourceDetails = true,
+    this.showResourceDetails = false,
     this.initialNotice,
     this.recordedVideoId,
   })  : assert(assets.length > 0),
@@ -58,6 +57,9 @@ class PhotoPreviewScreen extends StatefulWidget {
   final String completionLabel;
   final bool autoPlayOnEntry;
   final bool editOnEntry;
+
+  /// Kept for callers compiled against the previous preview constructor.
+  @Deprecated('Photo previews no longer present resource details.')
   final bool showResourceDetails;
   final String? initialNotice;
 
@@ -556,43 +558,6 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       await _play(media, revalidate: true);
     } catch (error) {
       _finishPlayback(generation, false, error);
-    }
-  }
-
-  Future<void> _openDetails() async {
-    if (_navigating) return;
-    _stopPlayback();
-    _navigating = true;
-    final selected = _assets[_index];
-    try {
-      await Navigator.of(context).push(MaterialPageRoute<void>(
-        builder: (_) => ResourceScreen(
-          selected: selected
-              .withEdit(null)
-              .withMotionEnabled(true)
-              .withStaticCopy(null),
-          bridge: widget.bridge,
-          onInspected: (media) {
-            if (mounted) {
-              setState(() {
-                _details[selected.id] = Future.value(media);
-              });
-            }
-          },
-        ),
-      ));
-      if (mounted) {
-        setState(() {
-          // A failed refresh in details invalidates the bridge cache too.
-          // Never return to the old successful Future held by this page.
-          // Create the replacement during build, when FutureBuilder can attach
-          // its error listener immediately (including synchronously failing APIs).
-          _details.remove(selected.id);
-          _notice = null;
-        });
-      }
-    } finally {
-      _navigating = false;
     }
   }
 
@@ -1100,11 +1065,6 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
           else if (!reviewingRecording)
             Expanded(child: _assetName(selected)),
           if (widget.onEdited != null && !_allowsSelection) const Spacer(),
-          if (widget.showResourceDetails)
-            IconButton(
-                tooltip: selected.displaysStatic ? '原片详情' : '资源详情',
-                onPressed: busy ? null : _openDetails,
-                icon: const Icon(Icons.more_horiz, color: MediaStyle.muted)),
           if (widget.onRemove != null)
             IconButton(
                 key: const Key('preview-remove'),

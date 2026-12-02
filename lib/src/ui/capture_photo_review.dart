@@ -77,7 +77,6 @@ Future<List<SelectedAsset>?> captureAndReviewPhotos(BuildContext context,
               initialIndex: candidates.length - 1,
               maxSelection: maxSelection,
               completionLabel: completionLabel,
-              showResourceDetails: false,
               initialNotice: notices.isEmpty ? null : notices.join('；'),
               // Keep edits/selection private until Complete succeeds.
               onEdited: !bridge.options.allowEditing

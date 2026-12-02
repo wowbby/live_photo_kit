@@ -52,7 +52,6 @@ Future<List<SelectedAsset>?> _openReviewRoute(BuildContext context,
             initialIndex: initialIndex,
             maxSelection: selected.length,
             completionLabel: completionLabel,
-            showResourceDetails: false,
             // The screen stores immutable SelectedAsset replacements privately.
             // Enabling edits does not mutate the old public result.
             onEdited: (_) {},

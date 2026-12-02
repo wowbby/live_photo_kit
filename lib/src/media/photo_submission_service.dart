@@ -84,7 +84,7 @@ class PhotoSubmissionService {
               selected.id,
               media.status,
               '${selected.name}：${media.statusLabel}。'
-              '请打开照片的资源详情重试，或移除这张照片。');
+              '请重试，或取消选择这张照片。');
         }
         checkCancelled?.call();
         prepared.add(PreparedPhoto(selected: selected, media: media));

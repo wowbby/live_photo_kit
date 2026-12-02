@@ -365,6 +365,8 @@ class MediaSelectionCorner extends StatelessWidget {
               type: MaterialType.transparency,
               child: InkWell(
                   onTap: onTap,
+                  splashFactory: NoSplash.splashFactory,
+                  highlightColor: Colors.transparent,
                   excludeFromSemantics: true,
                   child: SizedBox.square(
                       dimension: targetSize,
