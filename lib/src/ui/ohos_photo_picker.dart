@@ -22,6 +22,7 @@ class OhosPhotoPickerScreen extends StatefulWidget {
     required this.initialSelection,
     required this.maxAssets,
     this.completionLabel = '完成',
+    this.selectionRequestId,
     this.onConfirm,
     this.enableCamera = false,
     this.saveCapturedToAlbum = false,
@@ -31,6 +32,7 @@ class OhosPhotoPickerScreen extends StatefulWidget {
   final MediaBridge bridge;
   final List<SelectedAsset> initialSelection;
   final int maxAssets;
+  final String? selectionRequestId;
   final String completionLabel;
   final Future<void> Function(List<SelectedAsset>)? onConfirm;
 
@@ -259,7 +261,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   }
 
   void _updatePreloads() {
-    if (!mounted) return;
+    if (!mounted || widget.selectionRequestId != null) return;
     widget.bridge.preloadSelection(_ready &&
             _foreground &&
             !_closing &&
@@ -623,6 +625,8 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                     key: _gridKey,
                     viewType: 'live_photo_kit/photo_picker',
                     creationParams: {
+                      if (widget.selectionRequestId != null)
+                        'selectionRequestId': widget.selectionRequestId,
                       'maxAssets': widget.maxAssets,
                       'albumMode': widget.bridge.options.albumMode.name,
                       if (widget.bridge.options.maxVideoBytes != null)
@@ -716,12 +720,13 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                 MediaActionBar(
                   confirmLabel: widget.completionLabel,
                   leading: Row(mainAxisSize: MainAxisSize.min, children: [
-                    TextButton(
-                        key: const Key('album-preview'),
-                        onPressed: enabled ? _preview : null,
-                        style: _buttonStyle,
-                        child:
-                            Text(_ids.isEmpty ? '预览' : '预览（${_ids.length}）')),
+                    if (widget.selectionRequestId == null)
+                      TextButton(
+                          key: const Key('album-preview'),
+                          onPressed: enabled ? _preview : null,
+                          style: _buttonStyle,
+                          child:
+                              Text(_ids.isEmpty ? '预览' : '预览（${_ids.length}）')),
                     if (widget.bridge.options.allowEditing)
                       TextButton(
                           key: const Key('album-edit'),

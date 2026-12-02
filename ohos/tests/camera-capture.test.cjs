@@ -8,7 +8,7 @@ const {test} = require('node:test');
 const ts = require('typescript');
 function setup(t) {
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'ohos-camera-'));
-  const context={filesDir:path.join(root,'files'),cacheDir:path.join(root,'cache')};
+  const context={filesDir:path.join(root,'files'),cacheDir:path.join(root,'cache'),applicationInfo:{accessTokenId:17}};
   fs.mkdirSync(context.filesDir);fs.mkdirSync(context.cacheDir);
   const folder=path.join(context.filesDir,'.photo_kit_drafts','session_test');fs.mkdirSync(folder,{recursive:true});fs.writeFileSync(path.join(folder,'.owner.json'),JSON.stringify({owner:'live_photo_kit',schemaVersion:1}));
   const destination=path.join(folder,'capture.jpg'), album=path.join(root,'album.jpg');
@@ -25,6 +25,11 @@ function setup(t) {
   };
   state.pick=async profile=>{fs.writeFileSync(destination,jpg);return {resultCode:0,resultUri:profile.saveUri,mediaType:'photo'};};
   state.dialog=async()=>{fs.writeFileSync(album,'');return ['file://media/Photo/created'];};
+  state.create=async()=>{fs.writeFileSync(album,'');return 'file://media/Photo/created';};
+  const sessionModule = {exports:{}};
+  const sessionSource = fs.readFileSync('ohos/src/main/ets/media/PhotoSourceSession.ets','utf8');
+  vm.runInNewContext(ts.transpileModule(sessionSource,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,
+    {exports:sessionModule.exports,Set});
   const draftModule={exports:{}};
   const draftSource=fs.readFileSync('ohos/src/main/ets/media/DraftSession.ets','utf8');
   vm.runInNewContext(ts.transpileModule(draftSource,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{
@@ -33,21 +38,26 @@ function setup(t) {
   const module={exports:{}};
   const source=fs.readFileSync('ohos/src/main/ets/media/CameraCapture.ets','utf8');
   vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText,{module,exports:module.exports,Map,Set,Promise,Error,Number,Uint8Array,ArrayBuffer,
-    require(id){if(id==='./DraftSession')return draftModule.exports;
+    require(id){if(id==='./PhotoSourceSession')return sessionModule.exports;
+      if(id==='./DraftSession')return draftModule.exports;
       if(id==='./CaptureRoute')return {CaptureRequest:class {}, CaptureRoute:{open:async()=>{state.opened=true;return null;}}};
-      if(id==='@ohos.abilityAccessCtrl')return {default:{createAtManager:()=>({requestPermissionsFromUser:async (_,names)=>{
+      if(id==='@ohos.abilityAccessCtrl')return {default:{GrantStatus:{PERMISSION_GRANTED:0},createAtManager:()=>({
+        checkAccessTokenSync:(token,permission)=>{assert.equal(token,17);assert.equal(permission,'ohos.permission.WRITE_IMAGEVIDEO');return state.writeGranted?0:-1;},
+        requestPermissionsFromUser:async (_,names)=>{
         state.requested=Array.from(names);
         return {authResults:state.requested.map(name=>name.endsWith('MICROPHONE')?-1:0)};
       }})}};
       return {default: id==='@ohos.file.fs'?native:id==='@ohos.file.fileuri'?{getUriFromPath:p=>`file://local${p}`}:
       id==='@ohos.multimedia.camera'?{getCameraManager:()=>({getSupportedCameras:()=>Array(state.cameraCount).fill({})}),CameraPosition:{CAMERA_POSITION_BACK:1}}:
       id==='@ohos.multimedia.cameraPicker'?{PickerMediaType:{PHOTO:'photo'},pick:async(ctx,types,profile)=>{state.picks++;state.profile=profile;assert.deepEqual(Array.from(types),['photo']);return state.pick(profile);}}:
-      id==='@ohos.file.photoAccessHelper'?{PhotoType:{IMAGE:1},getPhotoAccessHelper:()=>({showAssetsCreationDialog:async (...args)=>{state.saves++;return state.dialog(...args);},release:async()=>state.releaseCount++})}:
-      id==='@ohos.multimedia.image'?{createImageSource:()=>({getImageInfo:async()=>({size:{width:32,height:24}}),release:async()=>{}})}:{} };}
+      id==='@ohos.file.photoAccessHelper'?{PhotoType:{IMAGE:1,VIDEO:2},getPhotoAccessHelper:()=>({
+        createAsset:(type,ext)=>{assert.equal(type,2);assert.equal(ext,'mp4');state.creations=(state.creations||0)+1;return state.create();},
+        showAssetsCreationDialog:async (...args)=>{state.saves++;return state.dialog(...args);},release:async()=>state.releaseCount++})}:
+      id==='@ohos.multimedia.image'?{createImageSource:()=>({getImageInfo:async()=>({size:{width:32,height:24},mimeType:'image/jpeg'}),release:async()=>{}})}:{} };}
   });
   const capture=new module.exports.CameraCapture(context);
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
-  return {state,capture,newCapture:()=>new module.exports.CameraCapture(context),destination,album,root,context,jpg};
+  return {sessions:sessionModule.exports.PhotoSourceSession,state,capture,newCapture:()=>new module.exports.CameraCapture(context),destination,album,root,context,jpg};
 }
 test('mixed mode opens with camera alone while video-only requires the microphone',async t=>{
   const s=setup(t), videoPath=path.join(path.dirname(s.destination),'recording.mp4');
@@ -167,4 +177,38 @@ test('recorded review only opens the matching owned recording and pins its file 
     assert.throws(()=>s.capture.openRecordedReview(id,cover,movie));
     assert.equal(fs.readFileSync(pinned.fd,'utf8'),'video');
   } finally {fs.closeSync(pinned.fd);}
+});
+test('component reviews a private draft while a host photo capture retains its system-saved original', async t => {
+  const s=setup(t), id='request', captureId='capture-123-4', dest=path.join(path.dirname(s.destination),captureId+'.jpg');
+  s.sessions.begin(id,'camera','image',1);
+  s.state.pick=async profile => {
+    assert.equal(profile.saveUri,undefined);
+    fs.writeFileSync(s.album,s.jpg);
+    return {resultCode:0,resultUri:'file://media/Photo/created',mediaType:'photo'};
+  };
+  const result=await s.capture.capture(dest,true);
+  assert.deepEqual(fs.readFileSync(dest),s.jpg);
+  assert.equal(result.get('albumSaved'),true);
+  assert.equal(s.state.saves,0,'no second add-to-Photos prompt');
+  assert.equal(s.sessions.savedCapture(id,captureId),'file://media/Photo/created');
+  assert.equal(s.sessions.savedCapture('other',captureId),undefined);
+  s.sessions.end(id);
+  assert.equal(s.sessions.savedCapture(id,captureId),undefined);
+});
+test('host recordings reuse a held write grant or acquire access just for the selected album copy', async t => {
+  for (const state of ['held','missing','revoked']) {
+    const s=setup(t), file=path.join(path.dirname(s.destination),'capture-24-1.mp4');
+    fs.writeFileSync(file,'movie');
+    s.sessions.begin('host','camera','video',1);
+    s.state.writeGranted = state !== 'missing';
+    if (state==='revoked') s.state.create=async()=>{throw Object.assign(new Error('revoked'),{code:201});};
+    const answer=new Map();
+    await s.capture.saveIfRequested(answer,file,true,s.sessions.camera('videoOnly'));
+    assert.equal(answer.get('albumSaved'),true);
+    assert.equal(s.sessions.savedCapture('host','capture-24-1'),'file://media/Photo/created');
+    assert.equal(s.state.creations||0,state==='missing'?0:1);
+    assert.equal(s.state.saves,state==='held'?0:1);
+    assert.equal(fs.readFileSync(s.album,'utf8'),'movie');
+    s.sessions.end('host');
+  }
 });

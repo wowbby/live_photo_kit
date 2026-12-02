@@ -6,6 +6,10 @@ import CoreVideo
 /// These tests verify parsing only, not visible playback or Live Photo pairing.
 @main struct LocalPairContainerTests {
     static func main() async throws {
+        precondition(!StandaloneVideo.meetsMinimum(.invalid, minimumMs: 1000))
+        precondition(!StandaloneVideo.meetsMinimum(CMTime(value: 999, timescale: 1000), minimumMs: 1000))
+        precondition(StandaloneVideo.meetsMinimum(CMTime(value: 1, timescale: 1), minimumMs: 1000))
+        precondition(StandaloneVideo.meetsMinimum(CMTime(value: 1001, timescale: 1000), minimumMs: 1000))
         let fm = FileManager.default
         let home = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString).resolvingSymlinksInPath()
         let documents = home.appendingPathComponent("Documents")

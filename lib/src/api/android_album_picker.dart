@@ -1,0 +1,78 @@
+import 'package:flutter/material.dart';
+import 'package:wechat_assets_picker/wechat_assets_picker.dart';
+
+import '../media/media_bridge.dart';
+import '../media/photo_edit.dart';
+import '../ui/media_style.dart';
+import '../ui/photo_editor_screen.dart';
+import 'photo_picker.dart' show PhotoKitErrorCode, PhotoKitException;
+
+/// Select a MediaStore identifier without exporting a cover or copying a movie.
+Future<String?> pickAndroidVideoAssetId(BuildContext context,
+    {int? maxBytes,
+    required Future<String?> Function(String id) validate,
+    AssetPickerDelegate delegate = const AssetPickerDelegate()}) async {
+  const permission = PermissionRequestOption(
+      androidPermission:
+          AndroidPermission(type: RequestType.video, mediaLocation: false));
+  // MediaStore.MediaColumns.SIZE and DATE_MODIFIED are SQLite column names.
+  List<AssetEntity>? assets;
+  try {
+    assets = await delegate.pickAssets(context,
+        useRootNavigator: false,
+        permissionRequestOption: permission,
+        pickerConfig: AssetPickerConfig(
+          requestType: RequestType.video,
+          maxAssets: 1,
+          pickerTheme: MediaStyle.theme,
+          filterOptions: CustomFilter.sql(
+              where: maxBytes == null
+                  ? 'media_type = 3'
+                  : 'media_type = 3 AND _size <= $maxBytes',
+              orderBy: [OrderByItem.desc('date_modified')]),
+          selectPredicate: (pickerContext, asset, isSelected) async {
+            if (isSelected) return true;
+            String? message;
+            try {
+              message = await validate(asset.id);
+            } catch (error) {
+              message =
+                  error is PhotoKitException ? error.message : '无法读取所选视频。';
+            }
+            if (message == null) return true;
+            if (pickerContext.mounted) {
+              ScaffoldMessenger.of(pickerContext)
+                ..hideCurrentSnackBar()
+                ..showSnackBar(SnackBar(content: Text(message)));
+            }
+            return false;
+          },
+        ));
+  } on StateError {
+    throw const PhotoKitException(
+        PhotoKitErrorCode.permissionDenied, '未获得视频访问权限。');
+  }
+  return assets == null || assets.isEmpty ? null : assets.single.id;
+}
+
+/// Apply the component editor in selection order. Cancelling leaves the underlying picker open.
+Future<List<SelectedAsset>?> confirmAndroidImageCrops(BuildContext context,
+    MediaBridge bridge, List<SelectedAsset> selection) async {
+  final updated = <SelectedAsset>[];
+  for (final asset in selection) {
+    if (asset.edit != null || asset.isKnownVideo) {
+      updated.add(asset);
+      continue;
+    }
+    final original = asset.capture ?? await bridge.inspect(asset.id);
+    if (!context.mounted) return null;
+    final edit = await Navigator.of(context).push<PhotoEditResult>(
+        MaterialPageRoute(
+            builder: (_) => PhotoEditorScreen(
+                bridge: bridge, selected: asset, original: original)));
+    if (!context.mounted || edit == null) return null;
+    if (edit.sourceAssetId != asset.id) throw StateError('编辑副本与原照片不匹配。');
+    updated.add(asset.withEdit(edit));
+  }
+  return updated;
+}

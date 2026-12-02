@@ -82,8 +82,11 @@ Future<PhotoPackage> _persist(List<PhotoItem> items, Directory root,
       }
     });
     await File(p.join(stage.path, 'manifest.json')).writeAsString(
-        const JsonEncoder.withIndent('  ')
-            .convert({'schemaVersion': 2, 'items': entries}),
+        const JsonEncoder.withIndent('  ').convert({
+          'schemaVersion': 2,
+          if (entries.length > 9) 'itemCount': entries.length,
+          'items': entries
+        }),
         flush: true);
     // Files were verified by copyVerifiedFile. Validate model conversion before
     // publication without reading every original a fourth time.
@@ -143,7 +146,8 @@ Future<PhotoPackage> _openPackage(Directory directory) async {
       throw const FormatException('不支持的照片包版本。');
     }
     final entries = (data['items'] as List).cast<Map<String, dynamic>>();
-    if (entries.isEmpty || entries.length > 9) {
+    if (entries.isEmpty ||
+        (entries.length > 9 && data['itemCount'] != entries.length)) {
       throw const FormatException('无效照片数量。');
     }
     final checked = <String>{};

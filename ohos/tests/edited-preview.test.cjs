@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const ts = require('typescript');
 
-function createPicker(t, maximum, initialUris, requestGrant) {
+function createPicker(t, maximum, initialUris, requestGrant, requestId) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ohos-edited-preview-'));
   t.after(() => fs.rmSync(root, {recursive:true,force:true}));
   const source = fs.readFileSync('ohos/src/main/ets/media/EmbeddedPhotoPicker.ets','utf8').split('\n@Builder')[0];
@@ -19,6 +19,10 @@ function createPicker(t, maximum, initialUris, requestGrant) {
     replacePhotoPickerPreview(uri,path,cb){replacements.push(path);cb(null);}
   }, PickerColorMode:{DARK:2}, PhotoBrowserUIElement:{BACK_BUTTON:1},
     SelectMode:{SINGLE_SELECT:0,MULTI_SELECT:1}, DataType:{SET_SELECTED_URIS:'set'} };
+  const sessionModule = {exports:{}};
+  const sessionSource = fs.readFileSync('ohos/src/main/ets/media/PhotoSourceSession.ets','utf8');
+  vm.runInNewContext(ts.transpileModule(sessionSource,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,
+    {exports:sessionModule.exports,Set});
   const draftModule={exports:{}};
   const draftSource=fs.readFileSync('ohos/src/main/ets/media/DraftSession.ets','utf8');
   vm.runInNewContext(ts.transpileModule(draftSource,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{
@@ -27,6 +31,7 @@ function createPicker(t, maximum, initialUris, requestGrant) {
   vm.runInNewContext(code,{module,exports:module.exports,Map,AppStorage:{
     setOrCreate:(k,v)=>storage.set(k,v),get:k=>storage.get(k)
   },require(id) {
+    if (id==='./PhotoSourceSession') return sessionModule.exports;
     if (id==='./DraftSession') return draftModule.exports;
     if (id==='@ohos/flutter_ohos') return native;
     if (id.endsWith('PhotoPickerComponent')) return picker;
@@ -36,11 +41,13 @@ function createPicker(t, maximum, initialUris, requestGrant) {
     if (id.endsWith('file.fs')) return {default:{lstatSync:fs.lstatSync,readTextSync:p=>fs.readFileSync(p,'utf8')}};
     return {default:{getUriFromPath:p=>p}};
   }});
+  const sessions=sessionModule.exports.PhotoSourceSession;
+  if (requestId) sessions.begin(requestId,'album','image',maximum);
   const view=new module.exports.EmbeddedPhotoPickerFactory(()=>({filesDir:root}),{},uri=>authorized.push(uri))
-    .create({},3,new Map([['maxAssets',maximum],['selectedUris',initialUris]]));
+    .create({},3,new Map([['maxAssets',maximum],['selectedUris',initialUris],['selectionRequestId',requestId]]));
   view.controllerReady();
   t.after(() => view.dispose());
-  return {root, view, replacements, authorized};
+  return {root, view, replacements, authorized, sessions};
 }
 
 test('quick confirmation only registers the current URI after its explicit system grant', async t => {
@@ -107,4 +114,31 @@ test('only selected assets and owned edit files can replace the displayed thumbn
   assert.equal(replace(session+'/../session_test/photo_edit_1/edited.png'),'picker_failed');
   assert.equal(replace(null),'ok');
   assert.deepEqual(replacements,[edited,uri]);
+});
+test('only native selections from the active component visit can be passed to a host as original Photos URIs', async t => {
+  const a='file://media/Photo/9/moving.heic', b='file://media/Photo/10/large.mov', c='file://media/Photo/11/unknown';
+  const {view,sessions} = createPicker(t,3,[c], async uris => uris,'visit');
+  const accepts=(ids) => sessions.acceptsAlbum('visit',ids);
+  assert.equal(accepts([c]),false,'restored or synthetic checkboxes do not grant access');
+  view.selected(a);view.selected(b);
+  assert.equal(accepts([b,a]),true);
+  assert.equal(accepts([a,a]),false);
+  assert.equal(sessions.acceptsAlbum('old',[a]),false);
+  view.deselected(a);assert.equal(accepts([a]),false);
+  view.deleted([{uri:b}]);assert.equal(accepts([b]),false);
+  sessions.end('visit');sessions.begin('next','album','image',3);
+  view.selected(a);assert.equal(sessions.acceptsAlbum('next',[a]),false);
+});
+test('embedded Photos supports 500 URI grants without authorizing initial or Dart-synchronized checkboxes', t => {
+  const uris=Array.from({length:500},(_,i)=>'file://media/Photo/'+(i+1));
+  const {view,sessions}=createPicker(t,500,[],undefined,'many');
+  assert.equal(view.options.maxSelectNumber,500);
+  view.onMethodCall({method:'syncSelection',argument:key=>key==='uris'?[uris[0]]:0},
+    {success(){},error:(code,msg)=>assert.fail(code+': '+msg)});
+  assert.equal(sessions.acceptsAlbum('many',[uris[0]]),false);
+  view.deselected(uris[0]);
+  uris.forEach(uri=>view.selected(uri));
+  assert.equal(sessions.acceptsAlbum('many',uris),true);
+  view.deselected(uris[0]);
+  assert.equal(sessions.acceptsAlbum('many',uris),false);
 });

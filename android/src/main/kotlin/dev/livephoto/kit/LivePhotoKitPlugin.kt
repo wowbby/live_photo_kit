@@ -73,6 +73,14 @@ class LivePhotoKitPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activity
                 val result = OwnedResult(reply)
                 pendingReplies.add(result)
                 when (call.method) {
+                    "exportCurrentAlbumImage" -> worker.execute {
+                        try {
+                            val image = exportCurrentAlbumImage(context, call.argument("assetId"), call.argument("destinationDirectory"))
+                            runOnUiThread { result.success(image) }
+                        } catch (error: Exception) {
+                            runOnUiThread { result.error(if (error is SecurityException) "permission_denied" else "resource_unavailable", error.message, null) }
+                        }
+                    }
                     "capturePhoto" -> captureCoordinator?.capture(call, result)
                         ?: result.error("activity_unavailable", "相机未初始化", null)
                     "importLocalPair" -> importLocalPair(call, result)

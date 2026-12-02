@@ -57,6 +57,10 @@ export struct MediaCapture {
     if (this.request) {
       this.request.cancel = () => this.close();
       this.request.onBack = () => this.back();
+      if (this.request.cancelled) {
+        this.close();
+        return;
+      }
       this.camera = new RecordingCamera(this.context, this.surface, this.request,
         () => this.stop(), (error: Error) => this.close('', error));
     }

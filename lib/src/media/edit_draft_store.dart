@@ -223,7 +223,8 @@ class EditDraftSession {
               .hasMatch(p.basename(entity.path));
       if (!capture &&
           (entity is! Directory ||
-              !p.basename(entity.path).startsWith('photo_edit_'))) {
+              !(p.basename(entity.path).startsWith('photo_edit_') ||
+                  p.basename(entity.path).startsWith('album_image_')))) {
         continue;
       }
       final job = EditDraftStore._key(entity.path);

@@ -503,7 +503,27 @@ class EditableAssetPickerDelegate
                   padding: EdgeInsets.only(
                       bottom: MediaQuery.paddingOf(context).bottom),
                   child: MediaActionBar(
-                      leading: previewButton(context),
+                      leading: Row(mainAxisSize: MainAxisSize.min, children: [
+                        previewButton(context),
+                        if (bridge.options.showOriginalChoice)
+                          ValueListenableBuilder<int>(
+                              valueListenable: _revision,
+                              builder: (context, _, __) => TextButton.icon(
+                                    onPressed: _closing || _completing
+                                        ? null
+                                        : () {
+                                            bridge.originalSelected =
+                                                !bridge.originalSelected;
+                                            _revision.value++;
+                                          },
+                                    icon: Icon(
+                                        bridge.originalSelected
+                                            ? Icons.check_circle
+                                            : Icons.radio_button_unchecked,
+                                        size: 18),
+                                    label: const Text('原图'),
+                                  )),
+                      ]),
                       confirm: confirmButton(context),
                       confirmLabel: completionLabel))),
         ],
@@ -689,6 +709,10 @@ class EditableAssetPickerDelegate
 
   Future<void>? _validateSelection(SelectedAsset asset,
       [Future<MediaAsset>? inspection]) {
+    if (!bridge.options.selectionEnabled) {
+      return Future.error(
+          PlatformException(code: 'selection_limit', message: '已达到本次选择数量上限。'));
+    }
     if (asset.capture != null ||
         asset.entity?.type != AssetType.video ||
         bridge.platform != 'ios' ||

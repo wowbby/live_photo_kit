@@ -6,14 +6,13 @@ Future<PhotoPickerResult> _reviewPhotos(BuildContext context,
     required String confirmText}) async {
   final selection = List<PhotoItem>.unmodifiable(items);
   if (selection.isEmpty ||
-      selection.length > 9 ||
       initialIndex < 0 ||
       initialIndex >= selection.length ||
       confirmText.trim().isEmpty ||
       selection.map((item) => item.sourceId).toSet().length !=
           selection.length) {
-    throw const PhotoKitException(PhotoKitErrorCode.invalidArgument,
-        '复核照片须为 1 到 9 张且不能重复，起始位置必须有效，确认文案不能为空。');
+    throw const PhotoKitException(
+        PhotoKitErrorCode.invalidArgument, '复核照片不能为空或重复，起始位置必须有效，确认文案不能为空。');
   }
   for (final item in selection) {
     if (!item.isTemporary || item._selected == null || item._bridge == null) {
@@ -31,7 +30,9 @@ Future<PhotoPickerResult> _reviewPhotos(BuildContext context,
   return openPhotoPicker(context,
       bridge: bridge,
       options: PhotoPickerOptions(
-          maxCount: selection.length, confirmText: confirmText),
+          maxCount: selection.length,
+          allowExtendedLimits: selection.length > 9,
+          confirmText: confirmText),
       initialSelection: selection,
       reviewInitialIndex: initialIndex);
 }
@@ -77,9 +78,8 @@ class _ReviewMediaBridge extends MediaBridge {
           ? Future.value(captures[id]!)
           : source.inspect(id, refresh: refresh);
   @override
-  Future<MediaAsset> inspectForSubmission(String id) => captures.containsKey(id)
-      ? inspect(id)
-      : source.inspectForSubmission(id);
+  Future<MediaAsset> inspectForSubmission(String id) =>
+      captures.containsKey(id) ? inspect(id) : source.inspectForSubmission(id);
   @override
   Future<Directory> editDirectory() => source.editDirectory();
   @override

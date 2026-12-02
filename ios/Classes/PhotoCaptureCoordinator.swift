@@ -17,6 +17,8 @@ final class PhotoCaptureCoordinator: NSObject, UIImagePickerControllerDelegate,
         let durationMs: Int64
         let moviePath: String?
         var reviewLabel: String?
+        var minimumDurationMs: Int64 = 0
+        var captureHD = false
         var videoCamera: VideoCaptureController?
         var movieOutput: CapturePhotoFile?
         var recordingReceipt: (cover: CapturePhotoFile.Receipt, movie: CapturePhotoFile.Receipt)?
@@ -70,6 +72,10 @@ final class PhotoCaptureCoordinator: NSObject, UIImagePickerControllerDelegate,
             }
         }
         let current = Session(mode: mode, durationMs: durationMs, moviePath: moviePath, saveToAlbum: saveToAlbum, result: result)
+        let minimum = (arguments["minRecordingDurationMs"] as? NSNumber)?.int64Value ?? 0
+        guard minimum >= 0, minimum < durationMs else { result(error("invalid_arguments", "最短录像时长无效。")); return }
+        current.minimumDurationMs = minimum
+        current.captureHD = arguments["capturePreset"] as? String == "hd1280x720"
         if arguments["reviewVideo"] as? Bool == true {
             current.reviewLabel = arguments["confirmText"] as? String ?? "完成"
         }
@@ -139,7 +145,8 @@ final class PhotoCaptureCoordinator: NSObject, UIImagePickerControllerDelegate,
             finish(current, value: error("busy", "当前页面暂时无法打开相机。")); return
         }
         if current.mode != .photoOnly {
-            let controller = VideoCaptureController(mode: current.mode, durationMs: current.durationMs, reviewLabel: current.reviewLabel)
+            let controller = VideoCaptureController(mode: current.mode, durationMs: current.durationMs, minimumDurationMs: current.minimumDurationMs,
+                                                   captureHD: current.captureHD, reviewLabel: current.reviewLabel)
             current.videoCamera = controller
             current.phase = .camera
             controller.onCancel = { [weak self, weak current] in
@@ -225,8 +232,19 @@ final class PhotoCaptureCoordinator: NSObject, UIImagePickerControllerDelegate,
         guard let image = info[.originalImage] as? UIImage else {
             finish(current, value: error("capture_failed", "相机未返回有效照片。")); return
         }
-        current.picker?.controls.showCapturedImage(image)
-        processImage(image, current: current)
+        if current.captureHD, let camera = current.picker {
+            camera.reviewPhoto(image, retake: { [weak current, weak camera] in
+                current?.phase = .camera
+                camera?.controls.resumePhotoCapture()
+            }) { [weak self, weak current] in
+                guard let self = self, let current = current, self.session === current, current.phase == .capturing else { return }
+                current.picker?.controls.showCapturedImage(image)
+                self.processImage(image, current: current)
+            }
+        } else {
+            current.picker?.controls.showCapturedImage(image)
+            processImage(image, current: current)
+        }
     }
 
     private func processImage(_ image: UIImage, current: Session) {
@@ -236,7 +254,7 @@ final class PhotoCaptureCoordinator: NSObject, UIImagePickerControllerDelegate,
         // Do not show a blank caller/loading page during full-resolution work.
         worker.async {
             do {
-                let encoded = try autoreleasepool { try Self.encode(image) }
+                let encoded = try autoreleasepool { try Self.encode(image, captureHD: current.captureHD) }
                 try output.write(encoded.data)
                 let value: [String: Any] = ["path": output.path, "mimeType": "image/jpeg",
                     "width": encoded.width, "height": encoded.height,
@@ -397,10 +415,27 @@ final class PhotoCaptureCoordinator: NSObject, UIImagePickerControllerDelegate,
         } else { complete() }
     }
 
-    private static func encode(_ image: UIImage) throws -> (data: Data, width: Int, height: Int) {
+    private static func encode(_ image: UIImage, captureHD: Bool) throws -> (data: Data, width: Int, height: Int) {
         guard let cgImage = image.cgImage else {
             throw NSError(domain: "live_photo_kit.capture", code: 2,
                           userInfo: [NSLocalizedDescriptionKey: "相机图片无法解码。"])
+        }
+        if captureHD {
+            let portrait = image.size.height >= image.size.width
+            let target = portrait ? CGSize(width: 720, height: 1280) : CGSize(width: 1280, height: 720)
+            let scale = max(target.width / image.size.width, target.height / image.size.height)
+            let size = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            format.opaque = true
+            let upright = UIGraphicsImageRenderer(size: target, format: format).image { _ in
+                image.draw(in: CGRect(x: (target.width-size.width)/2, y: (target.height-size.height)/2,
+                                      width: size.width, height: size.height))
+            }
+            guard let bytes = upright.jpegData(compressionQuality: 1), !bytes.isEmpty else {
+                throw StandaloneVideo.failure("无法编码拍摄图片。")
+            }
+            return (bytes, Int(target.width), Int(target.height))
         }
         // Upright camera images need no second full-resolution rendering buffer.
         if image.imageOrientation == .up, let data = image.jpegData(compressionQuality: 0.95), !data.isEmpty {
@@ -454,6 +489,43 @@ private final class CaptureCameraController: UIImagePickerController {
             self.refreshControls()
         }
         refreshControls()
+    }
+
+    func reviewPhoto(_ image: UIImage, retake: @escaping () -> Void, confirm: @escaping () -> Void) {
+        let panel = UIView(frame: controls.bounds)
+        panel.backgroundColor = .black
+        panel.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        let picture = UIImageView(image: image)
+        picture.contentMode = .scaleAspectFill
+        picture.clipsToBounds = true
+        let buttons = UIStackView()
+        buttons.axis = .horizontal
+        buttons.distribution = .equalSpacing
+        for (label, action) in [("重拍", retake), ("使用照片", confirm)] {
+            let button = UIButton(type: .system)
+            button.setTitle(label, for: .normal)
+            button.setTitleColor(.white, for: .normal)
+            button.addAction(UIAction { [weak panel] _ in
+                panel?.removeFromSuperview()
+                action()
+            }, for: .touchUpInside)
+            buttons.addArrangedSubview(button)
+        }
+        // The photo being confirmed uses the same centered 9:16 framing as the saved still.
+        for child in [picture, buttons] { child.translatesAutoresizingMaskIntoConstraints = false; panel.addSubview(child) }
+        controls.addSubview(panel)
+        let fit = picture.widthAnchor.constraint(equalTo: panel.widthAnchor)
+        fit.priority = .defaultHigh
+        let portrait = image.size.height >= image.size.width
+        NSLayoutConstraint.activate([fit, picture.widthAnchor.constraint(lessThanOrEqualTo: panel.widthAnchor),
+            picture.heightAnchor.constraint(equalTo: picture.widthAnchor, multiplier: portrait ? 16.0/9 : 9.0/16),
+            picture.centerXAnchor.constraint(equalTo: panel.centerXAnchor),
+            picture.topAnchor.constraint(equalTo: panel.safeAreaLayoutGuide.topAnchor),
+            picture.bottomAnchor.constraint(lessThanOrEqualTo: buttons.topAnchor, constant: -8),
+            buttons.leadingAnchor.constraint(equalTo: panel.safeAreaLayoutGuide.leadingAnchor, constant: 24),
+            buttons.trailingAnchor.constraint(equalTo: panel.safeAreaLayoutGuide.trailingAnchor, constant: -24),
+            buttons.bottomAnchor.constraint(equalTo: panel.safeAreaLayoutGuide.bottomAnchor, constant: -16),
+            buttons.heightAnchor.constraint(equalToConstant: 48)])
     }
 
     private func refreshControls() {

@@ -36,9 +36,16 @@ import kotlin.math.min
 
 /** A private, foreground-only capture session. It writes only to coordinator-owned staging files. */
 class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
+    companion object {
+        // Accessed on the main thread. A revoked Flutter owner also closes its visible camera.
+        private val visits = mutableMapOf<String, java.lang.ref.WeakReference<MediaCaptureActivity>?>()
+        internal fun beginVisit(id: String) { visits[id] = null }
+        internal fun closeVisit(id: String) { visits.remove(id)?.get()?.let { if (!it.isFinishing) it.finish() } }
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private val mode by lazy { intent.getStringExtra("mode") ?: "photoOnly" }
-    private val limit by lazy { intent.getIntExtra("limit", 60_000) }
+    private val limit by lazy { intent.getLongExtra("limit", 60_000L) }
     private lateinit var previewArea: FrameLayout
     private lateinit var surface: SurfaceView
     private lateinit var back: ImageButton
@@ -79,6 +86,9 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val visit = intent.getStringExtra("visit")
+        if (visit == null || !visits.containsKey(visit)) { finish(); return }
+        visits[visit] = java.lang.ref.WeakReference(this)
         cameraId = savedInstanceState?.getInt("cameraId") ?: 0
         reviewing = savedInstanceState?.getBoolean("reviewing") == true && stagedMovie.length() > 0
         val root = LinearLayout(this).apply {
@@ -221,8 +231,9 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
             camera = device
             device.setErrorCallback { _, source -> if (source === camera) fail("相机连接已中断") }
             profile = if (mode == "photoOnly") null else
-                listOf(CamcorderProfile.QUALITY_720P, CamcorderProfile.QUALITY_480P, CamcorderProfile.QUALITY_CIF,
-                    CamcorderProfile.QUALITY_QVGA, CamcorderProfile.QUALITY_LOW)
+                (if (intent.getBooleanExtra("highQuality", false)) listOf(CamcorderProfile.QUALITY_HIGH) else emptyList())
+                    .plus(listOf(CamcorderProfile.QUALITY_720P, CamcorderProfile.QUALITY_480P, CamcorderProfile.QUALITY_CIF,
+                    CamcorderProfile.QUALITY_QVGA, CamcorderProfile.QUALITY_LOW))
                     .firstOrNull { CamcorderProfile.hasProfile(cameraId, it) }?.let { CamcorderProfile.get(cameraId, it) }
             val params = device.parameters
             val ratio = profile?.let { it.videoFrameWidth.toDouble() / it.videoFrameHeight } ?: 4.0 / 3.0
@@ -365,19 +376,23 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
             media.setCamera(device)
             media.setAudioSource(MediaRecorder.AudioSource.CAMCORDER)
             media.setVideoSource(MediaRecorder.VideoSource.CAMERA)
-            media.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-            media.setVideoSize(config.videoFrameWidth, config.videoFrameHeight)
-            media.setVideoFrameRate(config.videoFrameRate.coerceAtMost(30))
-            media.setVideoEncodingBitRate(config.videoBitRate.coerceAtMost(3_000_000))
-            media.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-            media.setAudioSamplingRate(config.audioSampleRate)
-            media.setAudioChannels(config.audioChannels)
-            media.setAudioEncodingBitRate(config.audioBitRate.coerceAtMost(128000))
-            media.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            if (intent.getBooleanExtra("highQuality", false)) {
+                media.setProfile(config)
+            } else {
+                media.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                media.setVideoSize(config.videoFrameWidth, config.videoFrameHeight)
+                media.setVideoFrameRate(config.videoFrameRate.coerceAtMost(30))
+                media.setVideoEncodingBitRate(config.videoBitRate.coerceAtMost(3_000_000))
+                media.setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+                media.setAudioSamplingRate(config.audioSampleRate)
+                media.setAudioChannels(config.audioChannels)
+                media.setAudioEncodingBitRate(config.audioBitRate.coerceAtMost(128000))
+                media.setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+            }
             media.setOrientationHint(outputRotation())
             media.setOutputFile(requireNotNull(intent.getStringExtra("movie")))
             media.setPreviewDisplay(surface.holder.surface)
-            media.setMaxDuration(limit)
+            if (limit <= Int.MAX_VALUE) media.setMaxDuration(limit.toInt())
             media.setOnInfoListener { current, what, _ ->
                 if (current === recorder && what == MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED) stopRecording(true)
             }
@@ -386,7 +401,7 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
             media.start()
             recordingStart = SystemClock.elapsedRealtime()
             // Stop before the last encoded audio/video frame can cross the caller's limit.
-            main.postDelayed(finishAtLimit, (limit - min(100, limit / 10)).toLong())
+            main.postDelayed(finishAtLimit, limit - min(100L, limit / 10))
             updateControls()
         } catch (e: Exception) { fail("无法开始录像：${e.localizedMessage}") }
     }

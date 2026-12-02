@@ -18,6 +18,7 @@ import '../media/verified_file_copy.dart';
 import '../ui/photo_preview_screen.dart';
 import '../ui/capture_photo_review.dart';
 import 'video_asset_picker.dart';
+import 'android_album_picker.dart' as android_album;
 
 import 'photo_picker_options.dart';
 export 'photo_picker_options.dart';
@@ -61,15 +62,37 @@ class PhotoPicker {
     });
   }
 
+  static Future<String?> pickAndroidVideoAssetId(BuildContext context,
+          {int? maxBytes,
+          required Future<String?> Function(String id) validate}) =>
+      withPlatformPicker(() => android_album.pickAndroidVideoAssetId(context,
+          maxBytes: maxBytes, validate: validate));
+
+  /// Pick user-granted system album URIs from the embedded OpenHarmony grid.
+  /// The consumer can stream the original without decoding or copying it here.
+  static Future<List<String>?> pickAlbumUris(BuildContext context,
+      {required String requestId, required PhotoPickerOptions options}) async {
+    if (Platform.operatingSystem != 'ohos' ||
+        requestId.isEmpty ||
+        options.maxCount < 1) {
+      throw const PhotoKitException(
+          PhotoKitErrorCode.invalidArgument, '系统相册参数无效。');
+    }
+    return withPlatformPicker(
+        () => _bridge.pickAlbumUris(context, requestId, options));
+  }
+
   /// [validateSelection] can reject prepared files before the picker closes.
   /// Files are borrowed for the callback duration. Throw to allow reselection.
   static Future<PhotoPickerResult> open(BuildContext context,
           {PhotoPickerOptions options = const PhotoPickerOptions(),
+          bool cameraOnly = false,
           List<PhotoItem> initialSelection = const [],
           Future<void> Function(List<PhotoItem>)? validateSelection}) =>
       openPhotoPicker(context,
           bridge: _bridge,
           options: options,
+          cameraOnly: cameraOnly,
           initialSelection: initialSelection,
           validateSelection: validateSelection);
 
@@ -180,7 +203,7 @@ Future<PhotoPickerResult> capturePhotoResult(MediaBridge bridge,
 
 void _validateOptions(PhotoPickerOptions options) {
   if (options.maxCount < 1 ||
-      options.maxCount > 9 ||
+      (!options.allowExtendedLimits && options.maxCount > 9) ||
       options.confirmText.trim().isEmpty) {
     throw const PhotoKitException(
         PhotoKitErrorCode.invalidArgument, '选择数量必须为 1 到 9，确认文案不能为空。');
@@ -188,8 +211,11 @@ void _validateOptions(PhotoPickerOptions options) {
   if ((options.maxVideoBytes != null && options.maxVideoBytes! <= 0) ||
       (options.maxVideoDuration != null &&
           options.maxVideoDuration!.inMilliseconds < 1) ||
+      options.minRecordingDuration.isNegative ||
+      options.minRecordingDuration > options.maxRecordingDuration ||
       options.maxRecordingDuration.inMilliseconds < 1 ||
-      options.maxRecordingDuration.inMilliseconds > 0x7fffffff) {
+      (!options.allowExtendedLimits &&
+          options.maxRecordingDuration.inMilliseconds > 0x7fffffff)) {
     throw const PhotoKitException(PhotoKitErrorCode.invalidArgument,
         '视频大小和时长限制须为正值，录制时限须在 1 至 2147483647 毫秒内。');
   }
@@ -262,14 +288,22 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
     final operationBridge = reviewInitialIndex == null
         ? bridge
         : _ReviewMediaBridge(bridge, {
-            for (final item in selected)
-              if (item.capture != null) item.id: item.capture!,
+            for (final item in initialSelection)
+              if (item._media?.metadata['source'] == 'currentAlbumImage' ||
+                  item._selected?.capture != null)
+                item.sourceId: item._media!,
           });
     final service = PhotoSubmissionService();
     Future<void> prepareConfirmation(List<SelectedAsset> assets) async {
       PhotoPickerResult? candidate;
       final originals = _OriginalSnapshots();
       try {
+        if (options.requireCropOnConfirm) {
+          final cropped = await android_album.confirmAndroidImageCrops(
+              context, operationBridge, assets);
+          if (cropped == null) throw const PhotoPreparationCancelled();
+          assets = cropped;
+        }
         final photos = await service.prepare(assets,
             bridge: operationBridge,
             onProgress: bridge.preparation.advance,
@@ -348,7 +382,8 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
         if (prepared == null) await confirm(result);
         // Prune only this visit. Previous results retain their complete snapshots.
         final keep = <String>{
-          for (final item in prepared!.items) ..._editPaths(item._selected!)
+          for (final item in prepared!.items)
+            ..._draftPaths(item._selected!, item._media!)
         };
         try {
           await activeSession.prune(keep);
@@ -402,7 +437,11 @@ void _validateAlbumItem(PhotoItem item, PhotoPickerOptions options) {
   }
 }
 
-Iterable<String> _editPaths(SelectedAsset asset) sync* {
+Iterable<String> _draftPaths(SelectedAsset asset, MediaAsset media) sync* {
+  if (media.metadata['source'] == 'currentAlbumImage' &&
+      media.stillPath != null) {
+    yield media.stillPath!;
+  }
   if (asset.capture?.videoPath != null) yield asset.capture!.videoPath!;
   if (asset.capture?.stillPath != null) yield asset.capture!.stillPath!;
   if (asset.edit != null) yield asset.edit!.path;
@@ -413,7 +452,8 @@ Iterable<String> _editPaths(SelectedAsset asset) sync* {
 PhotoPickerResult createPhotoPickerResult(
     List<PreparedPhoto> photos, MediaBridge bridge,
     {Set<EditDraftSession> drafts = const {}}) {
-  if (photos.isEmpty || photos.length > 9) {
+  if (photos.isEmpty ||
+      (photos.length > 9 && !bridge.options.allowExtendedLimits)) {
     throw const PhotoKitException(
         PhotoKitErrorCode.invalidArgument, '可交付照片数量必须为 1 到 9。');
   }
@@ -508,13 +548,14 @@ PhotoPickerResult createPhotoPickerResult(
         previewFile: preview,
         selected: selected,
         drafts: drafts
-            .where((session) => _editPaths(selected).any((path) => p.isWithin(
-                p.absolute(session.directory.path), p.absolute(path))))
+            .where((session) => _draftPaths(selected, media).any((path) =>
+                p.isWithin(
+                    p.absolute(session.directory.path), p.absolute(path))))
             .toSet(),
         media: media,
         bridge: bridge);
   }).toList();
-  return PhotoPickerResult._(items);
+  return PhotoPickerResult._(items, originalSelected: bridge.originalSelected);
 }
 
 PhotoFile _fromResource(MediaResource r) => PhotoFile._(

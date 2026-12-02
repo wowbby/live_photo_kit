@@ -14,6 +14,7 @@ import {
 } from '@ohos/flutter_ohos';
 import { Params } from '@ohos/flutter_ohos/src/main/ets/plugin/platform/PlatformView';
 
+import { PhotoSourceSession } from './PhotoSourceSession';
 import { isOwnedDraftSession } from './DraftSession';
 
 type PickerValue = string | number | boolean | string[] | null;
@@ -74,8 +75,10 @@ export class EmbeddedPhotoPickerFactory extends PlatformViewFactory {
   create(_context: common.Context, viewId: number, args: Object): PlatformView {
     const parameters = args as Map<string, PickerValue>;
     const maxAssets = parameters.get('maxAssets') as number;
-    if (!Number.isInteger(maxAssets) || maxAssets < 1 || maxAssets > 9) {
-      throw new Error('照片选择上限必须为 1 到 9 张。');
+    const referenceOnly = typeof parameters.get('selectionRequestId') === 'string';
+    const limit = referenceOnly ? 500 : 9;
+    if (!Number.isInteger(maxAssets) || maxAssets < 1 || maxAssets > limit) {
+      throw new Error(`照片选择上限必须为 1 到 ${limit} 张。`);
     }
     const uris = checkedUris(parameters.get('selectedUris'), maxAssets);
     this.views = this.views.filter((view: EmbeddedPhotoPickerView) => !view.isDisposed());
@@ -91,6 +94,7 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
   readonly controller: PickerController = new PickerController();
   readonly options: PickerOptions;
   private context: common.UIAbilityContext;
+  private visit?: PhotoSourceSession;
   private channel: MethodChannel;
   private maximum: number;
   private uris: string[];
@@ -113,6 +117,8 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     this.channel.setMethodCallHandler(this);
     this.options = new PickerOptions();
     const mode = parameters.get('albumMode') || 'photoOnly';
+    const requestId = parameters.get('selectionRequestId');
+    if (typeof requestId === 'string') this.visit = PhotoSourceSession.album(requestId, String(mode), maximum);
     const images = mode !== 'videoOnly';
     const videos = mode === 'videoOnly' || mode === 'photoAndVideo';
     const types = photoAccessHelper.PhotoViewMIMETypes;
@@ -254,6 +260,7 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
       const granted = await helper.requestPhotoUrisReadPermission([uri]);
       if (!granted.includes(uri) || !this.canConfirmCurrent(uri)) return false;
       this.authorizePickedUri(uri);
+      this.visit?.register(uri);
       return true;
     } finally {
       await helper.release().catch(() => {});
@@ -272,6 +279,7 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
         return;
       }
       this.authorizePickedUri(uri);
+      this.visit?.register(uri);
       if (this.maximum === 1) {
         this.uris = [uri];
         this.externalCount = 0;
@@ -286,6 +294,7 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
 
   deselected(uri: string): void {
     if (this.disposed) return;
+    this.visit?.remove(uri);
     this.uris = this.uris.filter((item: string) => item !== uri);
     this.emitSelection();
   }
@@ -293,6 +302,9 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
   deleted(items: BaseItemInfo[]): void {
     if (this.disposed) return;
     const deletedUris = items.map((item: BaseItemInfo) => item.uri);
+    for (const uri of deletedUris) {
+      if (uri) this.visit?.remove(uri);
+    }
     this.uris = this.uris.filter((uri: string) => !deletedUris.includes(uri));
     this.emitSelection();
   }

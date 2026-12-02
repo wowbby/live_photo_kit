@@ -16,6 +16,13 @@ class PhotoPickerOptions {
       this.enableCamera = false,
       this.albumMode = PhotoMediaMode.photoOnly,
       this.captureMode = PhotoMediaMode.photoOnly,
+      this.currentAlbumImages = false,
+      this.showOriginalChoice = false,
+      this.requireCropOnConfirm = false,
+      this.selectionEnabled = true,
+      this.allowExtendedLimits = false,
+      this.minRecordingDuration = Duration.zero,
+      this.capturePreset,
       this.maxVideoBytes,
       this.maxVideoDuration,
       this.maxRecordingDuration = const Duration(minutes: 1),
@@ -29,6 +36,15 @@ class PhotoPickerOptions {
 
   /// The album and camera may offer different media types.
   final PhotoMediaMode albumMode, captureMode;
+
+  /// Use the current still rendition, as displayed by the system album.
+  final bool currentAlbumImages;
+  final bool showOriginalChoice, requireCropOnConfirm, selectionEnabled;
+
+  /// Allow a host with an existing larger selection or recording limit to pass it through.
+  final bool allowExtendedLimits;
+  final Duration minRecordingDuration;
+  final String? capturePreset;
 
   /// Inclusive limits per standalone album video. Live photos and recordings
   /// are exempt. A null value leaves that dimension unrestricted.

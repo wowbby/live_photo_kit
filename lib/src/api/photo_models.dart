@@ -127,10 +127,11 @@ class PhotoItem {
 
 class PhotoPickerResult {
   const PhotoPickerResult.cancelled()
-      : isCancelled = true,
+      : originalSelected = false,
+        isCancelled = true,
         items = const [],
         _lifetime = null;
-  PhotoPickerResult._(List<PhotoItem> items)
+  PhotoPickerResult._(List<PhotoItem> items, {this.originalSelected = false})
       : isCancelled = false,
         items = List.unmodifiable(items),
         _lifetime =
@@ -139,6 +140,9 @@ class PhotoPickerResult {
       item._lifetime = _lifetime;
     }
   }
+
+  /// Preference expressed by the user when the album offers the original option.
+  final bool originalSelected;
   final bool isCancelled;
   final _ResultLifetime? _lifetime;
 

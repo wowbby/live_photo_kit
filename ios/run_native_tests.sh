@@ -21,3 +21,7 @@ artifacts/ios-native-tests/local-container-tests
 xcrun swiftc ios/Classes/AlbumVideoPreviewSource.swift ios/NativeTests/AlbumVideoPreviewTests.swift \
   -o artifacts/ios-native-tests/album-video-preview-tests
 artifacts/ios-native-tests/album-video-preview-tests
+
+xcrun swiftc ios/Classes/CurrentAlbumImageExport.swift ios/NativeTests/CurrentAlbumImageTests.swift \
+  -o artifacts/ios-native-tests/current-album-image-tests
+artifacts/ios-native-tests/current-album-image-tests

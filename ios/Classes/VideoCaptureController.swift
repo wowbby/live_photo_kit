@@ -12,6 +12,8 @@ final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDeleg
     var onCancel: (() -> Void)?
     private let mode: CaptureMode
     private let reviewLabel: String?
+    private let minimumDurationMs: Int64
+    private let captureHD: Bool
     private let durationMs: Int64
     private let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "live_photo_kit.capture.session", qos: .userInitiated)
@@ -33,7 +35,9 @@ final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDeleg
     private var review: RecordedTakeView?
     private var pendingTake: URL?
 
-    init(mode: CaptureMode, durationMs: Int64, reviewLabel: String? = nil) {
+    init(mode: CaptureMode, durationMs: Int64, minimumDurationMs: Int64 = 0, captureHD: Bool = false, reviewLabel: String? = nil) {
+        self.minimumDurationMs = minimumDurationMs
+        self.captureHD = captureHD
         self.reviewLabel = reviewLabel
         self.mode = mode
         self.durationMs = durationMs
@@ -80,8 +84,9 @@ final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDeleg
         do {
             session.beginConfiguration()
             do {
-                guard session.canSetSessionPreset(.medium) else { throw StandaloneVideo.failure("当前相机不支持中等画质。") }
-                session.sessionPreset = .medium
+                let preset: AVCaptureSession.Preset = captureHD ? .hd1280x720 : .medium
+                guard session.canSetSessionPreset(preset) else { throw StandaloneVideo.failure("当前相机不支持所选录像画质。") }
+                session.sessionPreset = preset
                 guard let device = Self.device(.back) ?? Self.device(.front) else {
                     throw StandaloneVideo.failure("没有可用的相机。")
                 }
@@ -345,6 +350,19 @@ final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDeleg
             if self.closed || !usable {
                 try? FileManager.default.removeItem(at: url)
                 if !self.closed { self.fail(error?.localizedDescription ?? "录像失败。") }
+                return
+            }
+            if self.minimumDurationMs > 0 &&
+                !StandaloneVideo.meetsMinimum(AVURLAsset(url: url).duration, minimumMs: self.minimumDurationMs) {
+                try? FileManager.default.removeItem(at: url)
+                DispatchQueue.main.async {
+                    self.recording = false
+                    self.controls.resetAfterRetake()
+                    let seconds = Double(self.minimumDurationMs) / 1000
+                    let label = String(format: "%g", seconds)
+                    self.controls.showRecordingNotice("录像至少需要\(label)秒，请重新录制。")
+                }
+                self.refreshCapabilities()
                 return
             }
             // Keep a real frame in the viewfinder while the decoder starts

@@ -11,6 +11,7 @@ import '../api/photo_picker_options.dart';
 import '../ui/editable_asset_picker.dart';
 import '../ui/inline_motion_view.dart';
 import '../ui/ohos_photo_picker.dart';
+import 'edit_draft_store.dart';
 import 'export_service.dart';
 import 'media_asset.dart';
 import 'photo_edit.dart';
@@ -120,6 +121,8 @@ class MediaBridge {
   PhotoPickerOptions _options = const PhotoPickerOptions();
   PhotoPickerOptions get options => _options;
   Future<SelectedAsset?>? _capturePending;
+  bool originalSelected = false;
+  final _currentImages = <String, Future<MediaAsset>>{};
   final _captures = <String, MediaAsset>{};
   static int _captureSequence = 0;
 
@@ -141,6 +144,8 @@ class MediaBridge {
       _editDirectoryOverride = null;
       _options = const PhotoPickerOptions();
       _captures.clear();
+      _currentImages.clear();
+      originalSelected = false;
     }
   }
 
@@ -168,6 +173,11 @@ class MediaBridge {
           'captureMode': options.captureMode.name,
           'reviewVideo': reviewVideo,
           if (reviewVideo) 'confirmText': videoConfirmText,
+          if (options.minRecordingDuration > Duration.zero)
+            'minRecordingDurationMs':
+                options.minRecordingDuration.inMilliseconds,
+          if (options.capturePreset != null)
+            'capturePreset': options.capturePreset,
           'maxRecordingDurationMs': options.maxRecordingDuration.inMilliseconds,
           'saveToAlbum': saveToAlbum,
         });
@@ -328,6 +338,25 @@ class MediaBridge {
     }
   }
 
+  Future<List<String>?> pickAlbumUris(BuildContext context, String requestId,
+      PhotoPickerOptions options) async {
+    _options = options;
+    try {
+      final selected = await Navigator.of(context).push<List<SelectedAsset>>(
+        MaterialPageRoute(
+            builder: (_) => OhosPhotoPickerScreen(
+                  bridge: this,
+                  initialSelection: const [],
+                  maxAssets: options.maxCount,
+                  selectionRequestId: requestId,
+                )),
+      );
+      return selected?.map((asset) => asset.id).toList(growable: false);
+    } finally {
+      _options = const PhotoPickerOptions();
+    }
+  }
+
   Future<List<SelectedAsset>?> pick(
       BuildContext context, List<SelectedAsset> selected,
       {int maxAssets = 9,
@@ -341,7 +370,7 @@ class MediaBridge {
     }
     _pickerOpen = true;
     try {
-      if (maxAssets < 1 || maxAssets > 9) {
+      if (maxAssets < 1 || (maxAssets > 9 && !options.allowExtendedLimits)) {
         throw PlatformException(
             code: 'invalid_selection_limit', message: '照片选择上限必须为 1 到 9 张。');
       }
@@ -378,7 +407,8 @@ class MediaBridge {
       final permissionRequest = PermissionRequestOption(
           androidPermission: AndroidPermission(
               type: requestType,
-              mediaLocation: options.albumMode != PhotoMediaMode.videoOnly));
+              mediaLocation: !options.currentAlbumImages &&
+                  options.albumMode != PhotoMediaMode.videoOnly));
       final permission = await PhotoManager.requestPermissionExtend(
           requestOption: permissionRequest);
       if (!permission.hasAccess) {
@@ -424,7 +454,16 @@ class MediaBridge {
   PMFilter? _albumFilter() {
     final duration = options.maxVideoDuration;
     final bytes = options.maxVideoBytes;
-    if (options.albumMode == PhotoMediaMode.photoOnly) return null;
+    if (options.albumMode == PhotoMediaMode.photoOnly) {
+      if (options.currentAlbumImages && platform == 'android') {
+        final columns = CustomColumns.android;
+        return CustomFilter.sql(
+            where:
+                "${columns.mediaType} = 1 AND ${columns.mimeType} != 'image/gif'",
+            orderBy: [OrderByItem.desc(columns.modifiedDate)]);
+      }
+      return null;
+    }
     if (platform == 'ios') {
       // The pinned adapter's DurationConstraint narrows milliseconds to uint32.
       // Its custom predicate instead accepts PhotoKit's duration in seconds.
@@ -473,6 +512,7 @@ class MediaBridge {
   /// selection; this never walks the album or drains the entire selected batch.
   /// Empty selection clears queued work without canceling a shared native read.
   void preloadSelection(Iterable<String> assetIds) {
+    if (options.currentAlbumImages) return;
     final selected = assetIds.where((id) => id.isNotEmpty).toSet();
     if (selected.length == _preloadSelected.length &&
         selected.containsAll(_preloadSelected)) {
@@ -542,6 +582,20 @@ class MediaBridge {
   }
 
   Future<MediaAsset> inspect(String id, {bool refresh = false}) async {
+    if (options.currentAlbumImages &&
+        const {'ios', 'android'}.contains(platform) &&
+        !_captures.containsKey(id)) {
+      final cached = _currentImages[id];
+      if (cached != null) return cached;
+      final pending = _exportAlbumImage(id);
+      _currentImages[id] = pending;
+      try {
+        return await pending;
+      } catch (_) {
+        if (identical(_currentImages[id], pending)) _currentImages.remove(id);
+        rethrow;
+      }
+    }
     final limit = _albumByteLimit;
     final local = _localPreloads[(id, limit)];
     if (local != null) {
@@ -552,9 +606,64 @@ class MediaBridge {
     return _inspectNative(id, maxVideoBytes: limit, refresh: refresh);
   }
 
+  Future<MediaAsset> _exportAlbumImage(String id) async {
+    final root = _editDirectoryOverride!;
+    final writer = EditDraftStore.retainDirectory(root);
+    try {
+      final dir = await root.createTemp('album_image_');
+      final value = await _channel.invokeMapMethod<String, dynamic>(
+          'exportCurrentAlbumImage',
+          {'assetId': id, 'destinationDirectory': dir.path});
+      final nativePath = value?['path'];
+      final mime = value?['mimeType'];
+      final bytes = value?['bytes'];
+      if (nativePath is! String ||
+          !p.isAbsolute(nativePath) ||
+          await FileSystemEntity.type(nativePath, followLinks: false) !=
+              FileSystemEntityType.file ||
+          await Directory(p.dirname(nativePath)).resolveSymbolicLinks() !=
+              await dir.resolveSymbolicLinks() ||
+          mime is! String ||
+          !mime.startsWith('image/') ||
+          bytes is! int ||
+          bytes <= 0 ||
+          await File(nativePath).length() != bytes) {
+        throw StateError('未获得相册中的当前照片。');
+      }
+      final path = p.join(dir.path, p.basename(nativePath));
+      final name = value?['name'] as String? ?? p.basename(path);
+      return MediaAsset.fromMap({
+        'assetId': id,
+        'platform': platform,
+        'format': 'still',
+        'status': 'still',
+        'displayName': name,
+        'stillPath': path,
+        'exportReady': true,
+        'metadata': {'source': 'currentAlbumImage'},
+        'resources': [
+          {
+            'path': path,
+            'name': name,
+            'role': 'photo',
+            'mimeType': mime,
+            'bytes': bytes,
+            'isOriginal': true
+          }
+        ],
+      });
+    } finally {
+      await writer?.release();
+    }
+  }
+
   /// Ask native to revalidate a known version. Android and iOS compare source
   /// metadata; unavailable and incomplete versions still receive a fresh read.
   Future<MediaAsset> inspectForSubmission(String id) {
+    if (options.currentAlbumImages &&
+        const {'ios', 'android'}.contains(platform)) {
+      return inspect(id);
+    }
     if (_inspections[id]?.canExportOriginals == true && platform != 'ohos') {
       return _inspectNative(id,
           maxVideoBytes: _albumByteLimit, revalidate: true);
@@ -709,7 +818,8 @@ class MediaBridge {
   /// Keep the exact inspected snapshot alive during copying and hashing.
   Future<T> withRetainedResources<T>(
       MediaAsset asset, Future<T> Function() action) async {
-    if (asset.metadata['source'] == 'camera') {
+    if (const {'camera', 'currentAlbumImage'}
+        .contains(asset.metadata['source'])) {
       if (!await _resourcesIntact(asset)) throw StateError('拍摄照片已失效。');
       return action(); // Managed draft sessions own this snapshot.
     }

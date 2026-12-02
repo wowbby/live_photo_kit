@@ -202,6 +202,15 @@ final class CaptureCameraControls: UIView {
         spinner.stopAnimating()
     }
 
+    func resumePhotoCapture() {
+        resetAfterRetake()
+        shutterButton.isEnabled = true
+        shutterButton.alpha = 1
+        flipButton.isEnabled = true
+        flashButton.isEnabled = true
+        hint.isHidden = true
+    }
+
     @objc private func accessibleRecord() -> Bool {
         guard !busy, !recording else { return false }
         onRecord?()

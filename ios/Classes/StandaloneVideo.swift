@@ -50,6 +50,10 @@ enum StandaloneVideo {
         return data as Data
     }
 
+    static func meetsMinimum(_ duration: CMTime, minimumMs: Int64) -> Bool {
+        duration.isNumeric && duration > .zero && duration >= CMTime(value: minimumMs, timescale: 1000)
+    }
+
     static func mp4Export(source: URL, target: URL, limitMs: Int64) throws -> AVAssetExportSession {
         let asset = AVURLAsset(url: source)
         guard limitMs > 0, asset.duration.isNumeric, asset.duration > .zero,

@@ -70,6 +70,7 @@ final class LivePhotoMediaAdapter {
     private var previewPresented = false
     private weak var presentedController: UIViewController?
     // UIKit and replies are main-thread-owned; resource state is worker-owned.
+    private let currentImages = CurrentAlbumImageExport()
     private var disposed = false
     private var workerDisposed = false
     private var activeResults: [UUID: FlutterResult] = [:]
@@ -97,6 +98,7 @@ final class LivePhotoMediaAdapter {
         disposed = true
         channel.setMethodCallHandler(nil)
         captureCoordinator.dispose()
+        currentImages.dispose()
         let callbacks = Array(activeResults.values)
         activeResults.removeAll()
         callbacks.forEach { $0(error("unavailable", "媒体插件已关闭，请重新打开。")) }
@@ -135,6 +137,17 @@ final class LivePhotoMediaAdapter {
                 result(error("busy", "请先关闭当前媒体预览。")); return
             }
             captureCoordinator.capture(arguments: args, result: result)
+        case "exportCurrentAlbumImage":
+            guard let id = args["assetId"] as? String, !id.isEmpty,
+                  let folder = args["destinationDirectory"] as? String else {
+                result(error("invalid_arguments", "缺少照片或草稿目录。")); return
+            }
+            withPhotoAccess(result: result) { [weak self] in
+                self?.currentImages.read(id: id, directory: folder) { value in
+                    if let value = value { result(value) }
+                    else { result(self?.error("source_unavailable", "无法读取所选照片，请重新选择。")) }
+                }
+            }
         case "playVideo":
             playVideo(args["videoPath"] as? String, result: result)
         case "importLocalPair":

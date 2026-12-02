@@ -50,7 +50,7 @@ internal class CaptureCoordinator(private val context: Context) : PluginRegistry
         return try { draft.source.openVerified() } catch (_: IOException) { null }
     }
 
-    private class Capture(val path: String, val videoPath: String?, val mode: String, val limitMs: Int, val save: Boolean, val reply: MethodChannel.Result) {
+    private class Capture(val path: String, val videoPath: String?, val mode: String, val limitMs: Long, val save: Boolean, val reply: MethodChannel.Result) {
         val id = UUID.randomUUID().toString()
         val requestCode = 0x5100 + (requestSequence.getAndIncrement() and 0x1fff)
         val state = CaptureRequestState()
@@ -101,14 +101,17 @@ internal class CaptureCoordinator(private val context: Context) : PluginRegistry
         val mode = call.argument<String>("captureMode") ?: "photoOnly"
         val limit = call.argument<Number>("maxRecordingDurationMs")?.toLong() ?: 60_000L
         val videoPath = call.argument<String>("videoDestinationPath")
+        val highQuality = call.argument<String>("capturePreset") == "androidHigh"
+        val maxLimit = if (highQuality) Int.MAX_VALUE.toLong() * 1000 else Int.MAX_VALUE.toLong()
         if (mode !in setOf("photoOnly", "videoOnly", "photoAndVideo") ||
-            (mode != "photoOnly" && (videoPath == null || limit !in 1..Int.MAX_VALUE.toLong()))) {
+            (mode != "photoOnly" && (videoPath == null || limit !in 1..maxLimit))) {
             reply.error("invalid_argument", "拍摄模式、视频草稿或时长无效", null); return
         }
         val reviewVideo = call.argument<Boolean>("reviewVideo") == true
         val confirmText = call.argument<String>("confirmText")?.takeIf { it.isNotBlank() } ?: "使用"
-        val job = Capture(path, videoPath, mode, limit.toInt(), call.argument<Boolean>("saveToAlbum") == true, reply)
+        val job = Capture(path, videoPath, mode, limit, call.argument<Boolean>("saveToAlbum") == true, reply)
         pending = job
+        MediaCaptureActivity.beginVisit(job.id)
         try { register(job) }
         catch (e: Exception) { finishError(job, "capture_unavailable", e.message); return }
         worker.execute {
@@ -123,9 +126,11 @@ internal class CaptureCoordinator(private val context: Context) : PluginRegistry
                 job.staged = File.createTempFile("capture-", ".jpg", root)
                 if (mode != "photoOnly") job.stagedVideo = File.createTempFile("capture-", ".mp4", root)
                 val intent = Intent(context, MediaCaptureActivity::class.java).apply {
+                    putExtra("visit", job.id)
                     putExtra("photo", job.staged!!.path)
                     putExtra("movie", job.stagedVideo?.path)
                     putExtra("mode", job.mode)
+                    putExtra("highQuality", highQuality)
                     putExtra("limit", job.limitMs)
                     putExtra("reviewVideo", reviewVideo)
                     putExtra("confirmText", confirmText)
@@ -240,7 +245,7 @@ internal class CaptureCoordinator(private val context: Context) : PluginRegistry
         try {
             reader.setDataSource(source.path)
             val duration = reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            check(duration in 1..job.limitMs.toLong()) { "视频时长超过上限或文件不完整，请重新录制" }
+            check(duration in 1..job.limitMs) { "视频时长超过上限或文件不完整，请重新录制" }
             val info = recordedTrackInfo(source)
             reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull()?.let {
                 info["rotationDegrees"] = it
@@ -334,6 +339,7 @@ internal class CaptureCoordinator(private val context: Context) : PluginRegistry
     private fun cancelPending(code: String, message: String) {
         val job = pending ?: return
         if (!job.state.cancel()) return
+        MediaCaptureActivity.closeVisit(job.id)
         worker.execute {
             cleanup(job, removeDestination = true)
             main.post { finishError(job, code, message) }
@@ -347,6 +353,7 @@ internal class CaptureCoordinator(private val context: Context) : PluginRegistry
     }
 
     private fun clearPending() {
+        pending?.let { MediaCaptureActivity.closeVisit(it.id) }
         pending = null
         launcher?.unregister()
         launcher = null

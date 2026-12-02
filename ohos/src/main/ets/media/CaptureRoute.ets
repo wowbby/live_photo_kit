@@ -8,6 +8,7 @@ export class CaptureRequest {
   limitMs: number;
   reviewVideo: boolean;
   confirmText: string;
+  cancelled: boolean = false;
   onBack?: () => boolean;
   cancel?: () => void;
   completed?: (type: string) => void;
@@ -29,6 +30,7 @@ export class CaptureRoute {
 
   static async open(context: common.UIAbilityContext, request: CaptureRequest): Promise<string> {
     const host = await window.getLastWindow(context);
+    if (request.cancelled) return '';
     if (CaptureRoute.active) throw new Error('相机正在使用中。');
     CaptureRoute.active = request;
     try {
