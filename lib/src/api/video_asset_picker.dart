@@ -129,13 +129,16 @@ class _VideoGrid
             animation: provider,
             builder: (context, _) {
               final selected = provider.selectedAssets.contains(asset);
-              return MediaSelectionCorner(
-                  key: ValueKey('video-select-${asset.id}'),
-                  label:
-                      '${semanticsTextDelegate.select} ${semanticsTextDelegate.sTypeVideoLabel}',
-                  order: selected ? 1 : null,
-                  targetSize: (width * .65).clamp(0.0, 48.0),
-                  onTap: () => selectAsset(context, asset, index, selected));
+              return firstAlbumSelection(
+                  asset,
+                  MediaSelectionCorner(
+                      key: ValueKey('video-select-${asset.id}'),
+                      label:
+                          '${semanticsTextDelegate.select} ${semanticsTextDelegate.sTypeVideoLabel}',
+                      order: selected ? 1 : null,
+                      targetSize: (width * .65).clamp(0.0, 48.0),
+                      onTap: () =>
+                          selectAsset(context, asset, index, selected)));
             }));
   }
 

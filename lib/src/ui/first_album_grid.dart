@@ -1,11 +1,18 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:wechat_assets_picker/wechat_assets_picker.dart';
+import 'package:wechat_picker_library/wechat_picker_library.dart'
+    show LocallyAvailableBuilder;
 
-/// Present the first visible batch together. The picker still owns every
-/// thumbnail request, its iCloud progress/errors, selection and scroll state.
+import 'media_style.dart';
+
+/// The gallery always paints its real thumbnails, cloud progress and failures.
+/// On a cold first screen, an empty cell's selection control waits for its own
+/// image, independently of the other photos and videos.
 mixin EmbeddedAlbumGridPresentation
     on DefaultAssetPickerBuilderDelegate<DefaultAssetPickerProvider> {
   bool get embeddedAlbum;
@@ -15,28 +22,103 @@ mixin EmbeddedAlbumGridPresentation
   Duration get switchingPathDuration =>
       embeddedAlbum ? Duration.zero : super.switchingPathDuration;
 
+  AssetEntityImageProvider _thumbnail(AssetEntity asset) =>
+      AssetEntityImageProvider(asset,
+          isOriginal: false, thumbnailSize: gridThumbnailSize);
+
+  Widget firstAlbumSelection(AssetEntity asset, Widget child) => !embeddedAlbum
+      ? child
+      : FirstAlbumBadge(thumbnailKey: _thumbnail(asset), child: child);
+
+  @override
+  Widget imageAndVideoItemBuilder(
+      BuildContext context, int index, AssetEntity asset) {
+    final original = super.imageAndVideoItemBuilder(context, index, asset);
+    if (!embeddedAlbum ||
+        defaultTargetPlatform != TargetPlatform.iOS ||
+        original is! LocallyAvailableBuilder) {
+      return original;
+    }
+    // Keep the SDK's local/iCloud availability check and its progress/error UI.
+    return ColoredBox(
+        color: MediaStyle.surface,
+        child: LocallyAvailableBuilder(
+          asset: asset,
+          isOriginal: original.isOriginal,
+          withSubtype: original.withSubtype,
+          thumbnailOption: original.thumbnailOption,
+          progressBuilder: original.progressBuilder,
+          builder: (context, asset) {
+            final thumbnail = IosAlbumThumbnail(asset, gridThumbnailSize);
+            return Stack(fit: StackFit.expand, children: [
+              RepaintBoundary(
+                  child: Image(
+                      image: thumbnail,
+                      fit: BoxFit.cover,
+                      excludeFromSemantics: true,
+                      errorBuilder: (context, _, __) =>
+                          failedItemBuilder(context))),
+              if (asset.type == AssetType.image)
+                FutureBuilder(
+                  future: thumbnail.imageFileType,
+                  builder: (context, snapshot) =>
+                      snapshot.data == ImageFileType.gif
+                          ? gifIndicator(context, asset)
+                          : const SizedBox.shrink(),
+                ),
+              if (asset.type == AssetType.video) videoIndicator(context, asset),
+              if (enableLivePhoto && asset.isLivePhoto)
+                buildLivePhotoIndicator(context, asset),
+            ]);
+          },
+        ));
+  }
+
   @override
   Widget assetsGridBuilder(BuildContext context) {
     final grid = super.assetsGridBuilder(context);
     if (!embeddedAlbum || !provider.hasAssetsToDisplay) return grid;
-    final album = provider.currentPath?.path.id;
     return FirstAlbumGrid(
-      album: album,
+      album: provider.currentPath?.path.id,
       alreadyPresented:
           _presented || MediaQuery.accessibleNavigationOf(context),
       onPresented: () => _presented = true,
       thumbnailKeys: (size) {
-        if (!size.isFinite || size.width <= 0) {
-          return const [];
-        }
+        if (!size.isFinite || size.width <= 0) return const [];
         final rows = (size.height / (size.width / gridCount)).ceil();
-        final count = math.min(rows * gridCount, 32);
-        return provider.currentAssets.take(count).map((asset) =>
-            AssetEntityImageProvider(asset,
-                isOriginal: false, thumbnailSize: gridThumbnailSize));
+        return provider.currentAssets
+            .take(math.min(rows * gridCount, 32))
+            .map(_thumbnail);
       },
       child: grid,
     );
+  }
+}
+
+/// PhotoKit has already encoded this request as a JPEG thumbnail, regardless
+/// of the original's format. The inherited key matches the SDK grid/preview
+/// cache. GIF detection separately reads the original file metadata.
+class IosAlbumThumbnail extends AssetEntityImageProvider {
+  const IosAlbumThumbnail(super.entity, ThumbnailSize size)
+      : super(isOriginal: false, thumbnailSize: size);
+
+  @override
+  ImageStreamCompleter loadImage(
+          AssetEntityImageProvider key, ImageDecoderCallback decode) =>
+      MultiFrameImageStreamCompleter(codec: _load(decode), scale: 1);
+
+  Future<ui.Codec> _load(ImageDecoderCallback decode) async {
+    try {
+      final data = await entity.thumbnailDataWithOption(
+          ThumbnailOption.ios(size: thumbnailSize!, format: thumbnailFormat));
+      if (data == null) {
+        throw StateError('Unable to read thumbnail for ${entity.id}');
+      }
+      return await decode(await ui.ImmutableBuffer.fromUint8List(data));
+    } catch (_) {
+      scheduleMicrotask(() => PaintingBinding.instance.imageCache.evict(this));
+      rethrow;
+    }
   }
 }
 
@@ -53,78 +135,92 @@ class FirstAlbumGrid extends StatefulWidget {
   final Iterable<Object> Function(Size viewport) thumbnailKeys;
   final VoidCallback onPresented;
   final Widget child;
-
   @override
   State<FirstAlbumGrid> createState() => _FirstAlbumGridState();
 }
 
 class _FirstAlbumGridState extends State<FirstAlbumGrid> {
-  static const _maximumWait = Duration(milliseconds: 200);
   Timer? _poll, _deadline;
-  bool _visible = false;
-  List<Object> _initialKeys = const [];
+  bool _started = false;
+  Set<Object> _pending = const {};
 
-  @override
-  void initState() {
-    super.initState();
-    _visible = widget.alreadyPresented;
-  }
+  bool _uncached(Object key) =>
+      !PaintingBinding.instance.imageCache.statusForKey(key).keepAlive;
 
   void _prepare(Size size) {
-    if (_visible || _initialKeys.isNotEmpty) return;
-    _initialKeys = widget.thumbnailKeys(size).toList(growable: false);
-    if (_initialKeys.isEmpty || _ready()) {
-      _visible = true;
+    if (_started || widget.alreadyPresented) return;
+    _started = true;
+    _pending = widget.thumbnailKeys(size).where(_uncached).toSet();
+    if (_pending.isEmpty) {
       widget.onPresented();
       return;
     }
-    _deadline = Timer(_maximumWait, _reveal);
+    // The limit only releases selection controls for failed, uncached or
+    // iCloud-only images. It never delays painting media or navigating back.
+    _deadline = Timer(const Duration(milliseconds: 200), _finish);
     _poll = Timer.periodic(const Duration(milliseconds: 16), (_) {
-      if (_ready()) _reveal();
+      final remaining = _pending.where(_uncached).toSet();
+      if (remaining.isEmpty) {
+        _finish();
+      } else if (remaining.length != _pending.length) {
+        setState(() => _pending = remaining);
+      }
     });
   }
 
-  // AssetEntityImageProvider is its own cache key. Observe decoded frames
-  // already requested by the real grid, without resolving an image a second time.
-  bool _ready() => _initialKeys.every(
-      (key) => PaintingBinding.instance.imageCache.statusForKey(key).keepAlive);
-
-  void _reveal() {
-    if (!mounted || _visible) return;
+  void _finish() {
+    if (_pending.isEmpty) return;
     _poll?.cancel();
     _deadline?.cancel();
     widget.onPresented();
-    setState(() => _visible = true);
+    setState(() => _pending = const {});
   }
 
   @override
   void didUpdateWidget(FirstAlbumGrid oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.alreadyPresented || widget.album != oldWidget.album) _reveal();
+    if (widget.alreadyPresented || widget.album != oldWidget.album) _finish();
   }
 
   @override
   Widget build(BuildContext context) =>
-      LayoutBuilder(builder: (context, constraints) {
+      LayoutBuilder(builder: (_, constraints) {
         _prepare(constraints.biggest);
-        return Listener(
-          behavior: HitTestBehavior.opaque,
-          onPointerDown: _visible ? null : (_) => _reveal(),
-          onPointerSignal: _visible ? null : (_) => _reveal(),
-          child: IgnorePointer(
-              ignoring: !_visible,
-              child: ExcludeSemantics(
-                  excluding: !_visible,
-                  child:
-                      Opacity(opacity: _visible ? 1 : 0, child: widget.child))),
-        );
+        return _PendingBadges(pending: _pending, child: widget.child);
       });
 
   @override
   void dispose() {
-    if (!_visible) widget.onPresented();
+    if (_pending.isNotEmpty) widget.onPresented();
     _poll?.cancel();
     _deadline?.cancel();
     super.dispose();
+  }
+}
+
+class _PendingBadges extends InheritedWidget {
+  const _PendingBadges({required this.pending, required super.child});
+  final Set<Object> pending;
+  @override
+  bool updateShouldNotify(_PendingBadges oldWidget) =>
+      pending != oldWidget.pending;
+}
+
+class FirstAlbumBadge extends StatelessWidget {
+  const FirstAlbumBadge(
+      {super.key, required this.thumbnailKey, required this.child});
+  final Object thumbnailKey;
+  final Widget child;
+  @override
+  Widget build(BuildContext context) {
+    if (!(context
+            .dependOnInheritedWidgetOfExactType<_PendingBadges>()
+            ?.pending
+            .contains(thumbnailKey) ??
+        false)) {
+      return child;
+    }
+    return AbsorbPointer(
+        child: ExcludeSemantics(child: Opacity(opacity: 0, child: child)));
   }
 }

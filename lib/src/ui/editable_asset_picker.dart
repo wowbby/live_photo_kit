@@ -689,7 +689,7 @@ class EditableAssetPickerDelegate
         animation: Listenable.merge([provider, _revision]),
         builder: (context, _) {
           final order = _orderOf(asset);
-          return MediaSelectionCorner(
+          final corner = MediaSelectionCorner(
             key: ValueKey('album-select-${asset.id}'),
             label:
                 '${order != null ? '取消选择' : '选择'}${asset.type == AssetType.video ? '视频' : '照片'}',
@@ -697,6 +697,9 @@ class EditableAssetPickerDelegate
             targetSize: targetSize,
             onTap: () => selectAsset(context, asset, index, order != null),
           );
+          return assetFor(asset).displaysStatic
+              ? corner
+              : firstAlbumSelection(asset, corner);
         },
       ),
     );
