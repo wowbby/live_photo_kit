@@ -17,6 +17,7 @@ import '../media/photo_submission_service.dart';
 import '../media/verified_file_copy.dart';
 import '../ui/photo_preview_screen.dart';
 import '../ui/capture_photo_review.dart';
+import 'video_asset_picker.dart';
 
 import 'photo_picker_options.dart';
 export 'photo_picker_options.dart';
@@ -35,6 +36,30 @@ part 'photo_compatibility.dart';
 class PhotoPicker {
   PhotoPicker._();
   static final _bridge = MediaBridge();
+
+  /// Present a host-owned picker with the same one-visit-at-a-time policy
+  /// as [open] and [capture]. The provider retains ownership of its media.
+  static Future<T> withPlatformPicker<T>(Future<T> Function() present) async {
+    try {
+      return await _bridge.withPlatformPicker(present);
+    } catch (error) {
+      throw _kitError(error);
+    }
+  }
+
+  /// Select one iOS Photos identifier. The caller can export the current
+  /// representation using its own Photos pipeline, including iCloud assets.
+  /// Returning a message rejects the selection while the album is still open.
+  static Future<String?> pickVideoAssetId(BuildContext context,
+      {required Future<String?> Function(String id) validate}) {
+    return withPlatformPicker(() async {
+      if (!Platform.isIOS) {
+        throw const PhotoKitException(
+            PhotoKitErrorCode.unsupported, '需要 iOS 系统相册。');
+      }
+      return selectVideoReference(context, validate: validate);
+    });
+  }
 
   /// [validateSelection] can reject prepared files before the picker closes.
   /// Files are borrowed for the callback duration. Throw to allow reselection.

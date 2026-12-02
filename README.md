@@ -40,6 +40,8 @@ try {
 
 Use `PhotoPicker.captureAndReview` to open the camera directly, and `PhotoMediaMode.videoOnly` for video. The optional asynchronous `validateSelection` callback receives prepared files before confirmation. Throw a `PhotoKitException` with a user-facing message to let the user revise the selection. File paths handed to that callback are temporary.
 
+On iOS, `PhotoPicker.pickVideoAssetId` selects a single Photos identifier for callers that export media themselves. Its `validate` callback can reject a candidate using Photos metadata before selection. Cancellation returns null. To retain a platform-specific picker and its existing file or URI grants, pass its presentation callback to `PhotoPicker.withPlatformPicker`. The component coordinates it with other picker visits and the provider owns its result.
+
 ## Host setup
 
 - Provide a Material app with Flutter localization delegates. The package requires Dart 3.6.2 or later in the Dart 3 series.

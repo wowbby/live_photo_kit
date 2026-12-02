@@ -115,6 +115,7 @@ class MediaBridge {
   String? _preloadActive;
   String? _preloadPending;
   bool _pickerOpen = false;
+  bool _platformPickerOpen = false;
   Directory? _editDirectoryOverride;
   PhotoPickerOptions _options = const PhotoPickerOptions();
   PhotoPickerOptions get options => _options;
@@ -126,7 +127,7 @@ class MediaBridge {
   Future<T> withEditDirectory<T>(
       Directory directory, Future<T> Function() action,
       {PhotoPickerOptions options = const PhotoPickerOptions()}) async {
-    if (_editDirectoryOverride != null) {
+    if (_editDirectoryOverride != null || _platformPickerOpen) {
       throw PlatformException(code: 'picker_busy', message: '照片选择器已打开。');
     }
     _editDirectoryOverride = directory;
@@ -314,6 +315,18 @@ class MediaBridge {
 
   String get platform => Platform.operatingSystem;
   bool get isSupported => const {'ios', 'android', 'ohos'}.contains(platform);
+
+  Future<T> withPlatformPicker<T>(Future<T> Function() present) async {
+    if (_platformPickerOpen || _editDirectoryOverride != null || _pickerOpen) {
+      throw PlatformException(code: 'picker_busy', message: '照片选择器已打开。');
+    }
+    _platformPickerOpen = true;
+    try {
+      return await present();
+    } finally {
+      _platformPickerOpen = false;
+    }
+  }
 
   Future<List<SelectedAsset>?> pick(
       BuildContext context, List<SelectedAsset> selected,
