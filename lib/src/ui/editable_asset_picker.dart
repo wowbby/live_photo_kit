@@ -10,6 +10,7 @@ import '../media/media_asset.dart';
 import '../media/media_bridge.dart';
 import '../api/photo_picker_options.dart';
 import 'photo_preview_screen.dart';
+import 'album_route.dart';
 import 'photo_thumbnail.dart';
 import 'captured_photo_strip.dart';
 import 'capture_photo_review.dart';
@@ -416,6 +417,11 @@ class EditableAssetPickerDelegate
         const SizedBox(height: 12),
         super.emptyIndicator(context),
       ]);
+
+  @override
+  Duration get switchingPathDuration => bridge.options.embeddedInHostRoute
+      ? embeddedAlbumGridSwitchDuration
+      : super.switchingPathDuration;
 
   @override
   Widget loadingIndicator(BuildContext context) {

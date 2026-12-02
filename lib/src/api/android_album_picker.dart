@@ -4,12 +4,14 @@ import 'package:wechat_assets_picker/wechat_assets_picker.dart';
 import '../media/media_bridge.dart';
 import '../media/photo_edit.dart';
 import '../ui/media_style.dart';
+import '../ui/album_route.dart';
 import '../ui/photo_editor_screen.dart';
 import 'photo_picker.dart' show PhotoKitErrorCode, PhotoKitException;
 
 /// Select a MediaStore identifier without exporting a cover or copying a movie.
 Future<String?> pickAndroidVideoAssetId(BuildContext context,
     {int? maxBytes,
+    bool embeddedInHostRoute = false,
     required Future<String?> Function(String id) validate,
     AssetPickerDelegate delegate = const AssetPickerDelegate()}) async {
   const permission = PermissionRequestOption(
@@ -20,6 +22,7 @@ Future<String?> pickAndroidVideoAssetId(BuildContext context,
   try {
     assets = await delegate.pickAssets(context,
         useRootNavigator: false,
+        pageRouteBuilder: embeddedInHostRoute ? embeddedAlbumRoute : null,
         permissionRequestOption: permission,
         pickerConfig: AssetPickerConfig(
           requestType: RequestType.video,

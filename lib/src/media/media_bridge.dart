@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import 'package:wechat_assets_picker/wechat_assets_picker.dart';
 
 import '../api/photo_picker_options.dart';
+import '../ui/album_route.dart';
 import '../ui/editable_asset_picker.dart';
 import '../ui/inline_motion_view.dart';
 import '../ui/ohos_photo_picker.dart';
@@ -431,17 +432,26 @@ class MediaBridge {
           maxAssets: maxAssets,
           requestType: requestType,
           filterOptions: _albumFilter(),
+          initializeDelayDuration: options.embeddedInHostRoute
+              ? Duration.zero
+              : const Duration(milliseconds: 250),
         ),
       );
-      final assets = await AssetPicker.pickAssetsWithDelegate<
-          AssetEntity,
-          AssetPathEntity,
-          DefaultAssetPickerProvider,
-          EditableAssetPickerDelegate>(
-        context,
-        delegate: delegate,
-        permissionRequestOption: permissionRequest,
-      );
+      // Permission was checked just above. Mount directly in the host's navigator
+      // so that the embedded page can start rendering during its native transition.
+      final assets = options.embeddedInHostRoute
+          ? await Navigator.of(context).push(embeddedAlbumRoute(AssetPicker<
+                  AssetEntity, AssetPathEntity, EditableAssetPickerDelegate>(
+              builder: delegate, permissionRequestOption: permissionRequest)))
+          : await AssetPicker.pickAssetsWithDelegate<
+              AssetEntity,
+              AssetPathEntity,
+              DefaultAssetPickerProvider,
+              EditableAssetPickerDelegate>(
+              context,
+              delegate: delegate,
+              permissionRequestOption: permissionRequest,
+            );
       if (assets == null) return null;
       return _checkedSelection(
           delegate.confirmedSelection ?? assets.map(delegate.assetFor),

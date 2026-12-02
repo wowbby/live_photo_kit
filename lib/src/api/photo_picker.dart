@@ -52,21 +52,26 @@ class PhotoPicker {
   /// representation using its own Photos pipeline, including iCloud assets.
   /// Returning a message rejects the selection while the album is still open.
   static Future<String?> pickVideoAssetId(BuildContext context,
-      {required Future<String?> Function(String id) validate}) {
+      {required Future<String?> Function(String id) validate,
+      bool embeddedInHostRoute = false}) {
     return withPlatformPicker(() async {
       if (!Platform.isIOS) {
         throw const PhotoKitException(
             PhotoKitErrorCode.unsupported, '需要 iOS 系统相册。');
       }
-      return selectVideoReference(context, validate: validate);
+      return selectVideoReference(context,
+          validate: validate, embeddedInHostRoute: embeddedInHostRoute);
     });
   }
 
   static Future<String?> pickAndroidVideoAssetId(BuildContext context,
           {int? maxBytes,
+          bool embeddedInHostRoute = false,
           required Future<String?> Function(String id) validate}) =>
       withPlatformPicker(() => android_album.pickAndroidVideoAssetId(context,
-          maxBytes: maxBytes, validate: validate));
+          maxBytes: maxBytes,
+          validate: validate,
+          embeddedInHostRoute: embeddedInHostRoute));
 
   /// Pick user-granted system album URIs from the embedded OpenHarmony grid.
   /// The consumer can stream the original without decoding or copying it here.

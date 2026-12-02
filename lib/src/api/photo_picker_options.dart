@@ -17,6 +17,7 @@ class PhotoPickerOptions {
       this.albumMode = PhotoMediaMode.photoOnly,
       this.captureMode = PhotoMediaMode.photoOnly,
       this.currentAlbumImages = false,
+      this.embeddedInHostRoute = false,
       this.showOriginalChoice = false,
       this.requireCropOnConfirm = false,
       this.selectionEnabled = true,
@@ -30,6 +31,9 @@ class PhotoPickerOptions {
 
   /// Show a camera entry in the album picker. Captures share [maxCount].
   final bool enableCamera;
+
+  /// The surrounding host already supplies the initial album page transition.
+  final bool embeddedInHostRoute;
 
   /// Offer editing controls in the picker and capture preview.
   final bool allowEditing;

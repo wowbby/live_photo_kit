@@ -2,14 +2,18 @@ import 'package:flutter/material.dart';
 import 'package:wechat_assets_picker/wechat_assets_picker.dart';
 
 import '../ui/media_style.dart';
+import '../ui/album_route.dart';
 import '../ui/inline_motion_view.dart';
 import '../ui/video_reference_preview.dart';
 import 'photo_picker.dart' show PhotoKitException, PhotoKitErrorCode;
 
 Future<String?> selectVideoReference(BuildContext context,
     {required Future<String?> Function(String id) validate,
-    AssetPickerDelegate delegate = const _VideoAlbumDelegate()}) async {
-  final assets = await delegate.pickAssets(context,
+    bool embeddedInHostRoute = false,
+    AssetPickerDelegate? delegate}) async {
+  final album = delegate ?? _VideoAlbumDelegate(embeddedInHostRoute);
+  final assets = await album.pickAssets(context,
+      pageRouteBuilder: embeddedInHostRoute ? embeddedAlbumRoute : null,
       useRootNavigator: false,
       pickerConfig: AssetPickerConfig(
         maxAssets: 1,
@@ -38,7 +42,8 @@ Future<String?> selectVideoReference(BuildContext context,
 }
 
 class _VideoAlbumDelegate extends AssetPickerDelegate {
-  const _VideoAlbumDelegate();
+  const _VideoAlbumDelegate(this.embedded);
+  final bool embedded;
 
   @override
   Future<List<AssetEntity>?> pickAssets(BuildContext context,
@@ -54,17 +59,20 @@ class _VideoAlbumDelegate extends AssetPickerDelegate {
     final grid = _VideoGrid(
       provider: DefaultAssetPickerProvider(
           maxAssets: 1,
+          initializeDelayDuration:
+              embedded ? Duration.zero : const Duration(milliseconds: 250),
           requestType: RequestType.video,
           filterOptions: pickerConfig.filterOptions),
       initialPermission: permission,
+      embedded: embedded,
       selectPredicate: pickerConfig.selectPredicate,
       pickerTheme: pickerConfig.pickerTheme,
     );
-    return Navigator.of(context, rootNavigator: useRootNavigator)
-        .push<List<AssetEntity>>(
-      AssetPickerPageRoute(
-          builder: (_) => AssetPicker<AssetEntity, AssetPathEntity, _VideoGrid>(
-              builder: grid, permissionRequestOption: options)),
+    final picker = AssetPicker<AssetEntity, AssetPathEntity, _VideoGrid>(
+        builder: grid, permissionRequestOption: options);
+    return Navigator.of(context, rootNavigator: useRootNavigator).push(
+      pageRouteBuilder?.call(picker) ??
+          AssetPickerPageRoute<List<AssetEntity>>(builder: (_) => picker),
     );
   }
 
@@ -85,9 +93,15 @@ class _VideoGrid
     extends DefaultAssetPickerBuilderDelegate<DefaultAssetPickerProvider> {
   _VideoGrid(
       {required super.provider,
+      required this.embedded,
       required super.initialPermission,
       required super.selectPredicate,
       required super.pickerTheme});
+
+  final bool embedded;
+  @override
+  Duration get switchingPathDuration =>
+      embedded ? embeddedAlbumGridSwitchDuration : super.switchingPathDuration;
 
   @override
   Future<void> viewAsset(
