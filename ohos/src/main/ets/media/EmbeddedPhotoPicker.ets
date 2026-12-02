@@ -112,13 +112,18 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     this.context = context;
     this.maximum = maximum;
     this.uris = uris.slice();
-    this.authorizePickedUri = authorizePickedUri;
     this.channel = new MethodChannel(messenger, `live_photo_kit/photo_picker/${viewId}`);
     this.channel.setMethodCallHandler(this);
     this.options = new PickerOptions();
     const mode = parameters.get('albumMode') || 'photoOnly';
     const requestId = parameters.get('selectionRequestId');
-    if (typeof requestId === 'string') this.visit = PhotoSourceSession.album(requestId, String(mode), maximum);
+    if (typeof requestId === 'string') {
+      this.visit = PhotoSourceSession.album(requestId, String(mode), maximum);
+      // The host consumes these URIs itself. Its selections must not evict the component's cached media.
+      this.authorizePickedUri = (uri: string): void => { this.visit?.register(uri); };
+    } else {
+      this.authorizePickedUri = authorizePickedUri;
+    }
     const images = mode !== 'videoOnly';
     const videos = mode === 'videoOnly' || mode === 'photoAndVideo';
     const types = photoAccessHelper.PhotoViewMIMETypes;
@@ -260,7 +265,6 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
       const granted = await helper.requestPhotoUrisReadPermission([uri]);
       if (!granted.includes(uri) || !this.canConfirmCurrent(uri)) return false;
       this.authorizePickedUri(uri);
-      this.visit?.register(uri);
       return true;
     } finally {
       await helper.release().catch(() => {});
@@ -279,7 +283,6 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
         return;
       }
       this.authorizePickedUri(uri);
-      this.visit?.register(uri);
       if (this.maximum === 1) {
         this.uris = [uri];
         this.externalCount = 0;

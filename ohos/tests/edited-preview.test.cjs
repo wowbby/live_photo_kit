@@ -131,7 +131,7 @@ test('only native selections from the active component visit can be passed to a 
 });
 test('embedded Photos supports 500 URI grants without authorizing initial or Dart-synchronized checkboxes', t => {
   const uris=Array.from({length:500},(_,i)=>'file://media/Photo/'+(i+1));
-  const {view,sessions}=createPicker(t,500,[],undefined,'many');
+  const {view,sessions,authorized}=createPicker(t,500,[],undefined,'many');
   assert.equal(view.options.maxSelectNumber,500);
   view.onMethodCall({method:'syncSelection',argument:key=>key==='uris'?[uris[0]]:0},
     {success(){},error:(code,msg)=>assert.fail(code+': '+msg)});
@@ -139,6 +139,7 @@ test('embedded Photos supports 500 URI grants without authorizing initial or Dar
   view.deselected(uris[0]);
   uris.forEach(uri=>view.selected(uri));
   assert.equal(sessions.acceptsAlbum('many',uris),true);
+  assert.deepEqual(authorized,[],'host selections must not evict ordinary component library entries');
   view.deselected(uris[0]);
   assert.equal(sessions.acceptsAlbum('many',uris),false);
 });
