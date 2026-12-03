@@ -77,15 +77,20 @@ class PhotoPicker {
   /// Pick user-granted system album URIs from the embedded OpenHarmony grid.
   /// The consumer can stream the original without decoding or copying it here.
   static Future<List<String>?> pickAlbumUris(BuildContext context,
-      {required String requestId, required PhotoPickerOptions options}) async {
+      {required String requestId,
+      required PhotoPickerOptions options,
+      int? minDurationSeconds,
+      int? maxDurationSeconds}) async {
     if (Platform.operatingSystem != 'ohos' ||
         requestId.isEmpty ||
         options.maxCount < 1) {
       throw const PhotoKitException(
           PhotoKitErrorCode.invalidArgument, '系统相册参数无效。');
     }
-    return withPlatformPicker(
-        () => _bridge.pickAlbumUris(context, requestId, options));
+    return withPlatformPicker(() => _bridge.pickAlbumUris(
+        context, requestId, options,
+        minDurationSeconds: minDurationSeconds,
+        maxDurationSeconds: maxDurationSeconds));
   }
 
   /// Use the full OpenHarmony album with a native host that reads original URIs.

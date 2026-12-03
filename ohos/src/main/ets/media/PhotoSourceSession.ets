@@ -63,6 +63,10 @@ export class PhotoSourceSession {
 
   remove(uri: string): void { this.selected.delete(uri); this.editableUris.delete(uri); }
 
+  hasVideoGrant(uri: string): boolean {
+    return this.isCurrent() && this.source === 'album' && this.mode === 'videoOnly' && this.selected.has(uri);
+  }
+
   static allowsEditing(uri: string): boolean {
     return PhotoSourceSession.current?.editableUris.has(uri) ?? false;
   }

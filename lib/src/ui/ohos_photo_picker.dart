@@ -24,6 +24,8 @@ class OhosPhotoPickerScreen extends StatefulWidget {
     this.completionLabel = '完成',
     this.selectionRequestId,
     this.referencesOnly = false,
+    this.minDurationSeconds,
+    this.maxDurationSeconds,
     this.onConfirm,
     this.enableCamera = false,
     this.saveCapturedToAlbum = false,
@@ -35,6 +37,7 @@ class OhosPhotoPickerScreen extends StatefulWidget {
   final int maxAssets;
   final String? selectionRequestId;
   final bool referencesOnly;
+  final int? minDurationSeconds, maxDurationSeconds;
   final String completionLabel;
   final Future<void> Function(List<SelectedAsset>)? onConfirm;
 
@@ -64,6 +67,9 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   final _completion = PickerRouteCompletion<List<SelectedAsset>>();
   bool _closing = false;
   bool _inNativePreview = false;
+  String _albumName = '最近项目';
+  bool _choosingAlbum = false;
+  final _durationChecks = <String, Future<String?>>{};
   bool _clearedSelection = false;
   int _nativeRevision = 0;
   Future<void> _nativeUpdates = Future.value();
@@ -153,7 +159,6 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
           !_closing &&
           !_viewing &&
           !_capturing &&
-          !_completing &&
           (route?.isCurrent ?? true) &&
           (_routeAnimation == null || _routeAnimation!.isCompleted) &&
           // OHOS shifts the underlying route left while a preview covers it.
@@ -166,6 +171,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
         'width': box.size.width * scale,
         'height': box.size.height * scale,
         'visible': visible,
+        'interactive': !_completing,
       };
       if (_lastViewport != null &&
           viewport.entries
@@ -219,6 +225,8 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
           if (revision == _nativeRevision) {
             _inNativePreview = state['inPreview'] == true;
             _currentUri = state['uri'] as String?;
+            _albumName = state['albumName'] as String? ?? _albumName;
+            _choosingAlbum = state['choosingAlbum'] == true;
           }
         });
       }
@@ -259,8 +267,42 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
       _ids = ids;
       _notice = null;
     });
+    _durationChecks.removeWhere((uri, _) => !ids.contains(uri));
+    if (_validateVideoDuration) {
+      for (final uri in ids) {
+        final check = _checkDuration(uri);
+        unawaited(check.then((message) {
+          if (mounted &&
+              identical(_durationChecks[uri], check) &&
+              message != null) {
+            setState(() => _notice = message);
+          }
+        }));
+      }
+    }
     _updatePreloads();
   }
+
+  bool get _validateVideoDuration =>
+      widget.bridge.options.albumMode == PhotoMediaMode.videoOnly &&
+      (widget.minDurationSeconds != null || widget.maxDurationSeconds != null);
+
+  Future<String?> _checkDuration(String uri) =>
+      _durationChecks.putIfAbsent(uri, () async {
+        try {
+          final ms = await _channel!
+              .invokeMethod<int>('selectedVideoDurationMs', {'uri': uri});
+          if (ms == null || ms < 0) return '无法读取视频时长，请重新选择。';
+          final seconds = (ms / 1000).round();
+          final min = widget.minDurationSeconds,
+              max = widget.maxDurationSeconds;
+          if (min != null && seconds < min) return '视频时长不能少于 $min 秒，请重新选择。';
+          if (max != null && seconds > max) return '视频时长不能超过 $max 秒，请重新选择。';
+          return null;
+        } on PlatformException {
+          return '无法读取视频时长，请重新选择。';
+        }
+      });
 
   void _updatePreloads() {
     if (!mounted || widget.referencesOnly) return;
@@ -289,10 +331,16 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
     try {
       switch (call.method) {
         case 'selectionChanged':
-          if (!_viewing && !_capturing) {
+          if (!_viewing && !_capturing && !_completing) {
             _setSelection((args as Map)['uris']);
             await _queueNativeUpdate(syncSelection: false);
           }
+          break;
+        case 'albumChanged':
+          setState(() {
+            _albumName = (args as Map)['albumName'] as String? ?? _albumName;
+            _choosingAlbum = args['choosingAlbum'] == true;
+          });
           break;
         case 'browserChanged':
           setState(() {
@@ -538,6 +586,17 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
         }
         selected = [_asset(current)];
       }
+      if (_validateVideoDuration) {
+        for (final asset in selected) {
+          final message = await _checkDuration(asset.id);
+          if (!mounted || _closing) return;
+          if (message != null) {
+            _durationChecks.remove(asset.id);
+            setState(() => _notice = message);
+            return;
+          }
+        }
+      }
       await _updateViewport();
       await widget.onConfirm?.call(selected);
       if (mounted && !_closing) {
@@ -564,7 +623,9 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
         (_completing && !widget.bridge.preparation.isCancelled)) {
       return;
     }
-    if (_inNativePreview) {
+    if (_choosingAlbum) {
+      await _setAlbumChooser(false);
+    } else if (_inNativePreview) {
       try {
         await _channel?.invokeMethod<void>('exitPreview');
       } catch (error) {
@@ -573,6 +634,24 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
     } else {
       _markClosing();
       Navigator.of(context).pop();
+    }
+  }
+
+  Future<void> _setAlbumChooser(bool visible) async {
+    try {
+      await _channel
+          ?.invokeMethod<void>('setAlbumChooser', {'visible': visible});
+    } catch (error) {
+      _showError(error);
+    }
+  }
+
+  Future<void> _previewSelected() async {
+    if (!widget.referencesOnly) return _preview();
+    try {
+      await _channel?.invokeMethod<void>('previewSelected');
+    } catch (error) {
+      _showError(error);
     }
   }
 
@@ -590,6 +669,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
         data: MediaStyle.theme,
         child: PopScope(
           canPop: !_inNativePreview &&
+              !_choosingAlbum &&
               !_viewing &&
               !_capturing &&
               (!_completing || widget.bridge.preparation.isCancelled),
@@ -605,19 +685,31 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
             appBar: AppBar(
               backgroundColor: MediaStyle.canvas,
               foregroundColor: Colors.white,
-              title: Text(_inNativePreview ? '照片预览' : '相册'),
-              leading: BackButton(onPressed: _back),
-              actions: [
-                TextButton(
-                  onPressed: _viewing ||
-                          _capturing ||
-                          (_completing &&
-                              !widget.bridge.preparation.isCancelled)
-                      ? null
-                      : () => Navigator.of(context).pop(),
-                  child: const Text('取消'),
-                ),
-              ],
+              centerTitle: true,
+              title: _inNativePreview
+                  ? Text(widget.bridge.options.albumMode ==
+                          PhotoMediaMode.videoOnly
+                      ? '视频预览'
+                      : widget.bridge.options.albumMode ==
+                              PhotoMediaMode.photoOnly
+                          ? '照片预览'
+                          : '预览')
+                  : TextButton(
+                      onPressed: available
+                          ? () => _setAlbumChooser(!_choosingAlbum)
+                          : null,
+                      style: _buttonStyle,
+                      child: Row(mainAxisSize: MainAxisSize.min, children: [
+                        Flexible(
+                            child: Text(_albumName,
+                                maxLines: 1, overflow: TextOverflow.ellipsis)),
+                        Icon(_choosingAlbum
+                            ? Icons.arrow_drop_up
+                            : Icons.arrow_drop_down),
+                      ])),
+              leading: _inNativePreview || _choosingAlbum
+                  ? BackButton(onPressed: _back)
+                  : CloseButton(onPressed: _back),
             ),
             body: SafeArea(
               top: false,
@@ -687,25 +779,6 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                       unawaited(_syncNative());
                     },
                   ),
-                if (_completing || _capturing) const LinearProgressIndicator(),
-                if (_completing ||
-                    (_capturing && widget.bridge.preparation.isActive))
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Text(
-                          widget.bridge.preparation.isActive
-                              ? widget.bridge.preparation.label
-                              : '正在准备…',
-                          style: const TextStyle(color: Colors.white)),
-                      if (widget.bridge.preparation.isActive)
-                        TextButton(
-                            onPressed: widget.bridge.preparation.isCancelled
-                                ? null
-                                : widget.bridge.preparation.cancel,
-                            child: const Text('取消准备')),
-                    ],
-                  ),
                 if (_notice != null)
                   Padding(
                     padding:
@@ -715,6 +788,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                   ),
                 if (widget.bridge.options.allowEditing &&
                     _inNativePreview &&
+                    _currentUri != null &&
                     !_ids.contains(_currentUri) &&
                     widget.bridge.options.albumMode != PhotoMediaMode.videoOnly)
                   const Padding(
@@ -722,51 +796,78 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                     child: Text('勾选这张照片后可编辑',
                         style: TextStyle(color: Colors.white70, fontSize: 12)),
                   ),
-                MediaActionBar(
-                  confirmLabel: widget.completionLabel,
-                  leading: Row(mainAxisSize: MainAxisSize.min, children: [
-                    if (!widget.referencesOnly)
-                      TextButton(
-                          key: const Key('album-preview'),
-                          onPressed: enabled ? _preview : null,
-                          style: _buttonStyle,
-                          child:
-                              Text(_ids.isEmpty ? '预览' : '预览（${_ids.length}）')),
-                    if (widget.bridge.options.allowEditing)
-                      TextButton(
-                          key: const Key('album-edit'),
-                          onPressed:
-                              canEdit ? () => _preview(edit: true) : null,
-                          style: _buttonStyle,
-                          child: const Text('编辑')),
-                  ]),
-                  confirm: FilledButton(
-                      key: const Key('album-complete'),
-                      onPressed:
-                          available && (_ids.isNotEmpty || current != null)
-                              ? _complete
-                              : null,
-                      style: MediaStyle.primary,
-                      child: _completing
-                          ? const Text('正在准备…')
-                          : MediaConfirmLabel(
-                              widget.completionLabel,
-                              current != null
-                                  ? (widget.bridge.options.albumMode ==
-                                          PhotoMediaMode.photoOnly
-                                      ? '（当前照片）'
-                                      : widget.bridge.options.albumMode ==
-                                              PhotoMediaMode.videoOnly
-                                          ? '（当前视频）'
-                                          : '（当前项目）')
-                                  : widget.completionLabel == '发送'
-                                      ? ' (${_ids.length})'
-                                      : '（${_ids.length}/${widget.maxAssets}）')),
-                ),
+                if (!_choosingAlbum)
+                  if (_completing)
+                    DelayedPickerFeedback(
+                        builder: (spinning) => _actionBar(
+                            available, enabled, current, canEdit, spinning))
+                  else
+                    _actionBar(available, enabled, current, canEdit, false),
               ]),
             ),
           ),
         ));
+  }
+
+  Widget _actionBar(bool available, bool enabled, String? current, bool canEdit,
+      bool spinning) {
+    final video = widget.bridge.options.albumMode == PhotoMediaMode.videoOnly;
+    final label =
+        widget.referencesOnly && video && widget.completionLabel == '完成'
+            ? '确认'
+            : widget.completionLabel;
+    return MediaActionBar(
+      confirmLabel: label,
+      leading: spinning && widget.bridge.preparation.isActive
+          ? CancelPickerConfirmation(
+              onPressed: widget.bridge.preparation.isCancelled
+                  ? null
+                  : widget.bridge.preparation.cancel)
+          : Row(mainAxisSize: MainAxisSize.min, children: [
+              TextButton(
+                  key: const Key('album-preview'),
+                  onPressed: enabled ? _previewSelected : null,
+                  style: _buttonStyle,
+                  child: Text(_ids.isEmpty ? '预览' : '预览 (${_ids.length})')),
+              if (widget.bridge.options.allowEditing && !video)
+                TextButton(
+                    key: const Key('album-edit'),
+                    onPressed: canEdit ? () => _preview(edit: true) : null,
+                    style: _buttonStyle,
+                    child: const Text('编辑')),
+              if (!widget.referencesOnly &&
+                  widget.bridge.options.showOriginalChoice &&
+                  !video)
+                TextButton.icon(
+                    onPressed: available
+                        ? () => setState(() => widget.bridge.originalSelected =
+                            !widget.bridge.originalSelected)
+                        : null,
+                    style: _buttonStyle,
+                    icon: Icon(
+                        widget.bridge.originalSelected
+                            ? Icons.check_circle
+                            : Icons.radio_button_unchecked,
+                        size: 18),
+                    label: const Text('原图')),
+            ]),
+      confirm: FilledButton(
+          key: const Key('album-complete'),
+          onPressed: available && (_ids.isNotEmpty || current != null)
+              ? _complete
+              : null,
+          style: _completing ? MediaStyle.submitting : MediaStyle.primary,
+          child: MediaConfirmLabel(
+              label,
+              widget.referencesOnly && video
+                  ? ''
+                  : current != null
+                      ? '（当前${video ? '视频' : widget.bridge.options.albumMode == PhotoMediaMode.photoOnly ? '照片' : '项目'}）'
+                      : label == '发送'
+                          ? ' (${_ids.length})'
+                          : ' (${_ids.length}/${widget.maxAssets})',
+              spinning: spinning)),
+    );
   }
 
   ButtonStyle get _buttonStyle => TextButton.styleFrom(

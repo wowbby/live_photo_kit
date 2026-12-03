@@ -3,10 +3,13 @@ import { BusinessError } from '@ohos.base';
 import deviceInfo from '@ohos.deviceInfo';
 import fs from '@ohos.file.fs';
 import fileUri from '@ohos.file.fileuri';
+import media from '@ohos.multimedia.media';
+import { AlbumInfo, AlbumPickerComponent, AlbumPickerOptions } from '@ohos.file.AlbumPickerComponent';
 import photoAccessHelper from '@ohos.file.photoAccessHelper';
 import {
   BaseItemInfo, DataType, ErrorCallback, PhotoPickerComponent, PickerController,
-  PickerError, PickerOptions, PickerColorMode, PhotoBrowserUIElement, SelectMode
+  PickerError, PickerOptions, PickerColorMode, PhotoBrowserChangeStartCallback, PhotoBrowserRange,
+  PhotoBrowserUIElement, SelectMode
 } from '@ohos.file.PhotoPickerComponent';
 import {
   BinaryMessenger, MethodCall, MethodCallHandler, MethodChannel, MethodResult,
@@ -22,6 +25,8 @@ type PickerValue = string | number | boolean | string[] | null;
 const PICKER_OVERLAY_VIEW = 'livePhotoPickerOverlayView';
 const PICKER_OVERLAY_VIEWPORT = 'livePhotoPickerOverlayViewport';
 const PICKER_PAGE_VISIBLE = 'livePhotoPickerPageVisible';
+const ALBUM_CHOOSER_OWNER = 'livePhotoAlbumChooserOwner';
+const RECENT_ALBUM = '最近项目';
 let nextOverlayOwner: number = 0;
 
 class PhotoPickerViewport {
@@ -31,13 +36,16 @@ class PhotoPickerViewport {
   height: number = 1;
   visible: boolean = false;
 
+  interactive: boolean = true;
+
   constructor(left: number = 0, top: number = 0, width: number = 1, height: number = 1,
-    visible: boolean = false) {
+    visible: boolean = false, interactive: boolean = true) {
     this.left = left;
     this.top = top;
     this.width = width;
     this.height = height;
     this.visible = visible;
+    this.interactive = interactive;
   }
 }
 
@@ -94,6 +102,9 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
   readonly overlayOwner: string;
   readonly controller: PickerController = new PickerController();
   readonly options: PickerOptions;
+  readonly albumOptions: AlbumPickerOptions = new AlbumPickerOptions();
+  private albumName: string = RECENT_ALBUM;
+  private requestedBrowserUri: string | null = null;
   private context: common.UIAbilityContext;
   private visit?: PhotoSourceSession;
   private channel: MethodChannel;
@@ -131,8 +142,13 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     const videos = mode === 'videoOnly' || mode === 'photoAndVideo';
     const types = photoAccessHelper.PhotoViewMIMETypes;
     this.options.MIMEType = images ? (videos ? types.IMAGE_VIDEO_TYPE : types.IMAGE_TYPE) : types.VIDEO_TYPE;
+    this.albumOptions.filterType = this.options.MIMEType;
+    this.albumOptions.themeColorMode = PickerColorMode.DARK;
     this.options.maxSelectNumber = maximum;
     this.options.selectMode = maximum === 1 ? SelectMode.SINGLE_SELECT : SelectMode.MULTI_SELECT;
+    if (maximum === 1 && typeof requestId === 'string' && deviceInfo.sdkApiVersion >= 18) {
+      this.options.singleSelectionMode = photoAccessHelper.SingleSelectionMode.BROWSER_AND_SELECT_MODE;
+    }
     this.options.preselectedUris = uris.slice();
     this.options.isRepeatSelectSupported = false;
     this.options.isPhotoTakingSupported = false;
@@ -168,11 +184,15 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
       }
     }
     if (deviceInfo.sdkApiVersion >= 23) {
+      if (typeof requestId === 'string') {
+        this.options.gridPinchMode = { defaultGridLevel: photoAccessHelper.GridLevel.SPACIOUS };
+      }
       this.options.globalMovingPhotoState = photoAccessHelper.MovingPhotoBadgeStateType.MOVING_PHOTO_ENABLED;
     }
     // A system PhotoPickerComponent cannot render into a Flutter texture.
     // Index owns its ordinary ArkUI composition layer; this platform view is
     // retained only for lifetime, layout, and the existing per-view channel.
+    AppStorage.setOrCreate(ALBUM_CHOOSER_OWNER, '');
     AppStorage.setOrCreate(PICKER_OVERLAY_VIEWPORT, this.viewport);
     AppStorage.setOrCreate<EmbeddedPhotoPickerView | null>(PICKER_OVERLAY_VIEW, this);
   }
@@ -189,6 +209,7 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     this.ready = false;
     this.channel.setMethodCallHandler(null);
     if (this.isActiveOverlay()) {
+      AppStorage.setOrCreate(ALBUM_CHOOSER_OWNER, '');
       AppStorage.setOrCreate(PICKER_OVERLAY_VIEWPORT, new PhotoPickerViewport());
       AppStorage.setOrCreate<EmbeddedPhotoPickerView | null>(PICKER_OVERLAY_VIEW, null);
     }
@@ -224,6 +245,25 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
           this.authorizeCurrent(call.argument('uri') as string).then((authorized: boolean) =>
             result.success(authorized)).catch(() => result.success(false));
           break;
+        case 'setAlbumChooser': {
+          const visible = call.argument('visible') as boolean;
+          if (typeof visible !== 'boolean') throw new Error('相册菜单状态无效。');
+          this.setAlbumChooser(visible);
+          result.success(null);
+          break;
+        }
+        case 'previewSelected':
+          if (!this.isActiveOverlay() || !this.ready || !this.uris.length || this.inPreview || this.choosingAlbum()) {
+            throw new Error('请先选择需要预览的项目。');
+          }
+          this.requestedBrowserUri = this.uris[0];
+          this.controller.setPhotoBrowserItem(this.uris[0], PhotoBrowserRange.SELECTED_ONLY);
+          result.success(null);
+          break;
+        case 'selectedVideoDurationMs':
+          this.selectedVideoDurationMs(call.argument('uri') as string).then((duration: number) =>
+            result.success(duration)).catch((error: Error) => result.error('video_duration_failed', error.message, null));
+          break;
         case 'exitPreview':
           if (this.ready) this.controller.exitPhotoBrowser();
           result.success(null);
@@ -250,6 +290,68 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     } catch (error) {
       this.ready = false;
       this.reportError((error as BusinessError).message || '相册加载失败，请重新打开。');
+    }
+  }
+
+  private choosingAlbum(): boolean {
+    return AppStorage.get<string>(ALBUM_CHOOSER_OWNER) === this.overlayOwner;
+  }
+
+  private setAlbumChooser(visible: boolean): void {
+    if (!this.isActiveOverlay() || !this.ready || this.inPreview) throw new Error('当前无法切换相册。');
+    AppStorage.setOrCreate(ALBUM_CHOOSER_OWNER, visible ? this.overlayOwner : '');
+    this.channel.invokeMethod('albumChanged', new Map<string, PickerValue>([
+      ['albumName', this.albumName], ['choosingAlbum', visible]
+    ]));
+  }
+
+  albumSelected(album: AlbumInfo): boolean {
+    if (this.disposed || !this.choosingAlbum()) return false;
+    try {
+      this.controller.setData(DataType.SET_ALBUM_URI, album.uri ?? '');
+      this.albumName = album.albumName || RECENT_ALBUM;
+      this.setAlbumChooser(false);
+      return true;
+    } catch (error) {
+      this.reportError((error as BusinessError).message || '切换相册失败。');
+      return false;
+    }
+  }
+
+  closeAlbumChooser(): void {
+    if (this.choosingAlbum()) this.setAlbumChooser(false);
+  }
+
+  resetDeletedAlbum(): void {
+    if (this.disposed || !this.ready || !this.isActiveOverlay()) return;
+    this.controller.setData(DataType.SET_ALBUM_URI, '');
+    this.albumName = RECENT_ALBUM;
+    this.channel.invokeMethod('albumChanged', new Map<string, PickerValue>([
+      ['albumName', this.albumName], ['choosingAlbum', this.choosingAlbum()]
+    ]));
+  }
+
+  private async selectedVideoDurationMs(uri: string): Promise<number> {
+    checkedUris([uri], 1);
+    if (!this.isActiveOverlay() || !this.visit?.hasVideoGrant(uri)) throw new Error('请重新勾选视频。');
+    const file = await fs.open(uri, fs.OpenMode.READ_ONLY);
+    let extractor: media.AVMetadataExtractor | undefined;
+    try {
+      extractor = await media.createAVMetadataExtractor();
+      extractor.fdSrc = { fd: file.fd, offset: 0, length: (await fs.stat(file.fd)).size };
+      const info = await extractor.fetchMetadata();
+      const duration = Number(info.duration);
+      if (!Number.isFinite(duration) || duration <= 0 || !(Number(info.videoWidth) > 0 && Number(info.videoHeight) > 0)) {
+        throw new Error('无法读取视频时长。');
+      }
+      if (!this.isActiveOverlay() || !this.visit?.hasVideoGrant(uri)) throw new Error('请重新勾选视频。');
+      return Math.round(duration);
+    } finally {
+      try {
+        if (extractor) await extractor.release();
+      } finally {
+        await fs.close(file);
+      }
     }
   }
 
@@ -292,6 +394,12 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
       } else if (isNew) {
         this.uris.push(uri);
       }
+      // Single-select browsers can omit onPhotoBrowserChanged entirely. The
+      // checkbox callback identifies the exact photo the user just selected.
+      if (this.inPreview && uri !== this.browserUri) {
+        this.browserUri = uri;
+        this.emitBrowser();
+      }
       this.emitSelection();
     } catch (error) {
       this.reportError((error as BusinessError).message || '照片授权失败，请重新选择。');
@@ -318,7 +426,8 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
   enterBrowser(): boolean {
     if (this.disposed) return true;
     // Some picker versions report the first item before the enter event.
-    if (!this.inPreview) this.browserUri = null;
+    if (!this.inPreview) this.browserUri = this.requestedBrowserUri;
+    this.requestedBrowserUri = null;
     this.inPreview = true;
     this.emitBrowser();
     return true;
@@ -327,6 +436,7 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
   exitBrowser(): boolean {
     if (this.disposed) return true;
     this.inPreview = false;
+    this.requestedBrowserUri = null;
     this.browserUri = null;
     this.emitBrowser();
     return true;
@@ -340,6 +450,13 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     return true;
   }
 
+  browserChangeStartCallback(): PhotoBrowserChangeStartCallback | undefined {
+    if (deviceInfo.sdkApiVersion < 23) return undefined;
+    return (item: BaseItemInfo): void => {
+      if (this.inPreview && this.browserUri !== item.uri) this.browserChanged(item);
+    };
+  }
+
   errorCallback(): ErrorCallback | undefined {
     if (deviceInfo.sdkApiVersion < 23) return undefined;
     return (error: PickerError): void => {
@@ -351,6 +468,7 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     return new Map<string, PickerValue>([
       ['uris', this.uris.slice()], ['inPreview', this.inPreview],
       ['uri', this.browserUri], ['ready', this.ready],
+      ['albumName', this.albumName], ['choosingAlbum', this.choosingAlbum()],
       ['viewportVisible', this.isActiveOverlay() && this.viewport.visible &&
         (AppStorage.get<boolean>(PICKER_PAGE_VISIBLE) ?? true)],
       ['pageVisible', AppStorage.get<boolean>(PICKER_PAGE_VISIBLE) ?? true],
@@ -377,7 +495,8 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
       typeof visible !== 'boolean') {
       throw new Error('相册显示区域无效。');
     }
-    this.viewport = new PhotoPickerViewport(left, top, width, height, visible);
+    const interactive = call.argument('interactive') !== false;
+    this.viewport = new PhotoPickerViewport(left, top, width, height, visible, interactive);
     AppStorage.setOrCreate(PICKER_OVERLAY_VIEWPORT, this.viewport);
   }
 
@@ -452,6 +571,7 @@ export struct EmbeddedPhotoPickerOverlay {
     .height(px2vp(this.viewport.height))
     .position({ x: px2vp(this.viewport.left), y: px2vp(this.viewport.top) })
     .visibility(this.activeView && this.viewport.visible && this.pageVisible ? Visibility.Visible : Visibility.Hidden)
+    .hitTestBehavior(this.viewport.interactive ? HitTestMode.Default : HitTestMode.None)
     .clip(true)
   }
 }
@@ -459,21 +579,34 @@ export struct EmbeddedPhotoPickerOverlay {
 @Component
 struct EmbeddedPhotoPicker {
   view: EmbeddedPhotoPickerView | null = null;
+  @StorageLink('livePhotoAlbumChooserOwner') private chooserOwner: string = '';
 
   build() {
     if (this.view) {
-      PhotoPickerComponent({
-        pickerOptions: this.view.options,
-        pickerController: this.view.controller,
-        onSelect: (uri: string) => this.view!.selected(uri),
-        onDeselect: (uri: string) => this.view!.deselected(uri),
-        onPickerControllerReady: () => this.view!.controllerReady(),
-        onEnterPhotoBrowser: () => this.view!.enterBrowser(),
-        onExitPhotoBrowser: () => this.view!.exitBrowser(),
-        onPhotoBrowserChanged: (item: BaseItemInfo) => this.view!.browserChanged(item),
-        onSelectedItemsDeleted: (items: BaseItemInfo[]) => this.view!.deleted(items),
-        onError: this.view.errorCallback()
-      }).width('100%').height('100%')
+      Stack() {
+        PhotoPickerComponent({
+          pickerOptions: this.view.options,
+          pickerController: this.view.controller,
+          onSelect: (uri: string) => this.view!.selected(uri),
+          onDeselect: (uri: string) => this.view!.deselected(uri),
+          onPickerControllerReady: () => this.view!.controllerReady(),
+          onEnterPhotoBrowser: () => this.view!.enterBrowser(),
+          onExitPhotoBrowser: () => this.view!.exitBrowser(),
+          onPhotoBrowserChangeStart: this.view.browserChangeStartCallback(),
+          onPhotoBrowserChanged: (item: BaseItemInfo) => this.view!.browserChanged(item),
+          onSelectedItemsDeleted: (items: BaseItemInfo[]) => this.view!.deleted(items),
+          onCurrentAlbumDeleted: () => this.view!.resetDeletedAlbum(),
+          onError: this.view.errorCallback()
+        }).width('100%').height('100%')
+          .visibility(this.chooserOwner === this.view.overlayOwner ? Visibility.Hidden : Visibility.Visible)
+        if (this.chooserOwner === this.view.overlayOwner) {
+          AlbumPickerComponent({
+            albumPickerOptions: this.view.albumOptions,
+            onAlbumClick: (album: AlbumInfo) => this.view!.albumSelected(album),
+            onEmptyAreaClick: () => this.view!.closeAlbumChooser()
+          }).width('100%').height('100%')
+        }
+      }.width('100%').height('100%')
     }
   }
 }

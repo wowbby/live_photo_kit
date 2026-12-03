@@ -350,19 +350,32 @@ class MediaBridge {
     }
   }
 
-  Future<List<String>?> pickAlbumUris(BuildContext context, String requestId,
-      PhotoPickerOptions options) async {
+  PageRoute<List<SelectedAsset>> _ohosAlbumRoute(WidgetBuilder builder) =>
+      options.embeddedInHostRoute
+          ? PageRouteBuilder(
+              transitionDuration: Duration.zero,
+              reverseTransitionDuration: Duration.zero,
+              pageBuilder: (context, _, __) => builder(context))
+          : MaterialPageRoute(builder: builder);
+
+  Future<List<String>?> pickAlbumUris(
+      BuildContext context, String requestId, PhotoPickerOptions options,
+      {int? minDurationSeconds, int? maxDurationSeconds}) async {
     _options = options;
     try {
       final selected = await Navigator.of(context).push<List<SelectedAsset>>(
-        MaterialPageRoute(
-            builder: (_) => OhosPhotoPickerScreen(
-                  bridge: this,
-                  initialSelection: const [],
-                  maxAssets: options.maxCount,
-                  selectionRequestId: requestId,
-                  referencesOnly: true,
-                )),
+        _ohosAlbumRoute((_) => OhosPhotoPickerScreen(
+              bridge: this,
+              initialSelection: const [],
+              maxAssets: options.maxCount,
+              selectionRequestId: requestId,
+              referencesOnly: true,
+              completionLabel: options.albumMode == PhotoMediaMode.videoOnly
+                  ? '确认'
+                  : options.confirmText,
+              minDurationSeconds: minDurationSeconds,
+              maxDurationSeconds: maxDurationSeconds,
+            )),
       );
       return selected?.map((asset) => asset.id).toList(growable: false);
     } finally {
@@ -394,8 +407,8 @@ class MediaBridge {
       if (platform == 'ohos') {
         if (!context.mounted) return null;
         final result = await Navigator.of(context).push<List<SelectedAsset>>(
-          MaterialPageRoute(
-            builder: (_) => OhosPhotoPickerScreen(
+          _ohosAlbumRoute(
+            (_) => OhosPhotoPickerScreen(
               bridge: this,
               initialSelection: existing,
               maxAssets: maxAssets,

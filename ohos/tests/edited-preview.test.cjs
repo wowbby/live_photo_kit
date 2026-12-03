@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const ts = require('typescript');
 
-function createPicker(t, maximum, initialUris, requestGrant, requestId, editable = false) {
+function createPicker(t, maximum, initialUris, requestGrant, requestId, editable = false, mediaType = 'image') {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ohos-edited-preview-'));
   t.after(() => fs.rmSync(root, {recursive:true,force:true}));
   const source = fs.readFileSync('ohos/src/main/ets/media/EmbeddedPhotoPicker.ets','utf8').split('\n@Builder')[0];
@@ -14,11 +14,12 @@ function createPicker(t, maximum, initialUris, requestGrant, requestId, editable
   const storage = new Map(), replacements = [], authorized = [], module = {exports:{}};
   const native = {PlatformView:class {}, PlatformViewFactory:class {}, MethodChannel:class {setMethodCallHandler(){} invokeMethod(){}}, StandardMessageCodec:{INSTANCE:{}}};
   const picker = { PickerOptions:class {}, PickerController:class {
-    setData(){}
+    setData(type, value){ this.lastData = [type, value]; }
+    setPhotoBrowserItem(uri, range){ this.lastBrowser = [uri, range]; }
     setPhotoBrowserUIElementVisibility(){}
     replacePhotoPickerPreview(uri,path,cb){replacements.push(path);cb(null);}
   }, PickerColorMode:{DARK:2}, PhotoBrowserUIElement:{BACK_BUTTON:1},
-    SelectMode:{SINGLE_SELECT:0,MULTI_SELECT:1}, DataType:{SET_SELECTED_URIS:'set'} };
+    PhotoBrowserRange:{SELECTED_ONLY:1}, SelectMode:{SINGLE_SELECT:0,MULTI_SELECT:1}, DataType:{SET_SELECTED_URIS:'set', SET_ALBUM_URI:'album'} };
   const sessionModule = {exports:{}};
   const sessionSource = fs.readFileSync('ohos/src/main/ets/media/PhotoSourceSession.ets','utf8');
   vm.runInNewContext(ts.transpileModule(sessionSource,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,
@@ -40,16 +41,18 @@ function createPicker(t, maximum, initialUris, requestGrant, requestId, editable
     if (id==='./MediaColors') return colors;
     if (id==='@ohos/flutter_ohos') return native;
     if (id.endsWith('PhotoPickerComponent')) return picker;
+    if (id.endsWith('AlbumPickerComponent')) return {AlbumPickerOptions:class {}};
+    if (id.endsWith('multimedia.media')) return {default:{createAVMetadataExtractor: async () => ({fetchMetadata:async()=>({duration:'1250', videoWidth:'100', videoHeight:'100'}),release:async()=>{}})}};
     if (id.endsWith('deviceInfo')) return {default:{sdkApiVersion:17}};
     if (id.endsWith('photoAccessHelper')) return {default:{PhotoViewMIMETypes:{IMAGE_TYPE:1},
       getPhotoAccessHelper: () => ({requestPhotoUrisReadPermission: requestGrant, release: async () => {}})}};
-    if (id.endsWith('file.fs')) return {default:{lstatSync:fs.lstatSync,readTextSync:p=>fs.readFileSync(p,'utf8')}};
+    if (id.endsWith('file.fs')) return {default:{OpenMode:{READ_ONLY:0}, open:async()=>({fd:1}), stat:async()=>({size:120}), close:async()=>{}, lstatSync:fs.lstatSync,readTextSync:p=>fs.readFileSync(p,'utf8')}};
     return {default:{getUriFromPath:p=>p}};
   }});
   const sessions=sessionModule.exports.PhotoSourceSession;
-  if (requestId) sessions.begin(requestId,'album','image',maximum);
+  if (requestId) sessions.begin(requestId,'album',mediaType,maximum);
   const view=new module.exports.EmbeddedPhotoPickerFactory(()=>({filesDir:root}),{},uri=>authorized.push(uri))
-    .create({},3,new Map([['maxAssets',maximum],['selectedUris',initialUris],['selectionRequestId',requestId],['editableAlbum',editable]]));
+    .create({},3,new Map([['maxAssets',maximum],['albumMode', mediaType === 'video' ? 'videoOnly' : 'photoOnly'],['selectedUris',initialUris],['selectionRequestId',requestId],['editableAlbum',editable]]));
   view.controllerReady();
   t.after(() => view.dispose());
   return {root, view, replacements, authorized, sessions};
@@ -170,4 +173,48 @@ test('reference-only host selections never authorize component inspection', t =>
   view.selected(uri);
   assert.equal(sessions.acceptsAlbum('references',[uri]),true);
   assert.equal(sessions.allowsEditing(uri),false);
+});
+
+function invoke(view, method, args = {}) {
+  return new Promise((resolve, reject) => view.onMethodCall(
+    {method, argument: key => args[key]},
+    {success: resolve, error: (_, msg) => reject(new Error(msg)), notImplemented: () => reject(new Error(method))}));
+}
+
+test('album changes retain selected URIs and a selected-only preview knows its initial item', async t => {
+  const uri = 'file://media/Photo/17';
+  const {view} = createPicker(t, 1, []);
+  view.selected(uri);
+  await invoke(view, 'setAlbumChooser', {visible:true});
+  assert.equal((await invoke(view, 'getState')).get('choosingAlbum'), true);
+  view.albumSelected({albumName:'Camera', uri:'file://media/PhotoAlbum/4'});
+  const state = await invoke(view, 'getState');
+  assert.equal(state.get('albumName'), 'Camera');
+  assert.equal(state.get('choosingAlbum'), false);
+  assert.deepEqual(Array.from(state.get('uris')), [uri]);
+  assert.deepEqual(view.controller.lastData, ['album','file://media/PhotoAlbum/4']);
+  await invoke(view, 'previewSelected');
+  view.enterBrowser();
+  assert.equal((await invoke(view,'getState')).get('uri'), uri);
+  assert.deepEqual(view.controller.lastBrowser, [uri,1]);
+});
+
+test('checkbox grant inside a single-item browser identifies the current item without a swipe callback', async t => {
+  const {view} = createPicker(t, 1, []);
+  view.enterBrowser();
+  view.selected('file://media/Photo/2');
+  assert.equal((await invoke(view, 'getState')).get('uri'), 'file://media/Photo/2');
+  view.exitBrowser();
+  assert.equal((await invoke(view, 'getState')).get('uri'), null);
+});
+
+test('duration metadata requires the selection grant for the current video visit', async t => {
+  const uri = 'file://media/Photo/17';
+  const {view,sessions} = createPicker(t, 1, [uri], undefined, 'video-1', false, 'video');
+  const inspect = () => invoke(view, 'selectedVideoDurationMs', {uri});
+  await assert.rejects(inspect);
+  view.selected(uri);
+  assert.equal(await inspect(), 1250);
+  sessions.end('video-1');
+  await assert.rejects(inspect);
 });

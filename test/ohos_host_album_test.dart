@@ -26,6 +26,11 @@ class HostAlbumBridge extends MediaBridge {
     if (cancel) return null;
     final items = List.generate(maxAssets,
         (i) => SelectedAsset(id: 'file://media/Photo/$i', name: '$i.jpg'));
+    if (!options.allowEditing) {
+      originalSelected = true;
+      await onConfirm!(items);
+      return items;
+    }
     final folder = await (await editDirectory()).createTemp('photo_edit_');
     final file =
         await File('${folder.path}/edited.png').writeAsBytes([1, 2, 3]);
@@ -38,6 +43,7 @@ class HostAlbumBridge extends MediaBridge {
         height: 1,
         sourceSha256: '',
         recipe: PhotoEditRecipe()));
+    originalSelected = true;
     await onConfirm!(items);
     return items;
   }
@@ -64,6 +70,7 @@ void main() {
             await pickOhosHostImages(context, bridge: bridge, options: options,
                 onConfirm: (items) async {
               expect(items.length, 500);
+              expect(items.every((item) => item.originalSelected), isTrue);
               expect(items[0].editedFile, isNull);
               expect(items.last.sourceId, 'file://media/Photo/499');
               final edited = items[1];
@@ -75,6 +82,19 @@ void main() {
             }),
             isTrue);
         expect(await File(bridge.editedPath!).exists(), isFalse);
+        expect(
+            await pickOhosHostImages(context,
+                bridge: bridge,
+                options: const PhotoPickerOptions(
+                    maxCount: 2,
+                    allowEditing: false,
+                    ohosAlbumRequestId: 'readonly'), onConfirm: (images) async {
+              expect(
+                  images.every(
+                      (image) => image.originalSelected && !image.isEdited),
+                  isTrue);
+            }),
+            isTrue);
         bridge.cancel = true;
         expect(
             await pickOhosHostImages(context,

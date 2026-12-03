@@ -2,9 +2,10 @@ part of 'photo_picker.dart';
 
 /// The original Photos URI and, when edited, the replacement PNG.
 class OhosAlbumImage {
-  const OhosAlbumImage._(this.sourceId, this.editedFile);
+  const OhosAlbumImage._(this.sourceId, this.editedFile, this.originalSelected);
   final String sourceId;
   final PhotoFile? editedFile;
+  final bool originalSelected;
   bool get isEdited => editedFile != null;
 }
 
@@ -17,7 +18,7 @@ Future<bool> pickOhosHostImages(BuildContext context,
       options.ohosAlbumRequestId?.isNotEmpty != true ||
       options.maxCount > 500 ||
       options.albumMode != PhotoMediaMode.photoOnly ||
-      !options.allowEditing ||
+      (options.requireCropOnConfirm && !options.allowEditing) ||
       options.enableCamera) {
     throw const PhotoKitException(
         PhotoKitErrorCode.invalidArgument, '图片选择参数无效。');
@@ -51,7 +52,8 @@ Future<bool> pickOhosHostImages(BuildContext context,
           PhotoFile? file;
           final edit = asset.edit;
           if (edit != null) {
-            if (edit.sourceAssetId != asset.id ||
+            if (!options.allowEditing ||
+                edit.sourceAssetId != asset.id ||
                 !p.isWithin(session.directory.path, edit.path) ||
                 await FileSystemEntity.type(edit.path, followLinks: false) !=
                     FileSystemEntityType.file ||
@@ -68,7 +70,7 @@ Future<bool> pickOhosHostImages(BuildContext context,
                 role: PhotoFileRole.image,
                 isOriginal: false);
           }
-          images.add(OhosAlbumImage._(asset.id, file));
+          images.add(OhosAlbumImage._(asset.id, file, bridge.originalSelected));
         }
         if (closed || !context.mounted) throw const PhotoPreparationCancelled();
         await onConfirm(List.unmodifiable(images));
