@@ -17,6 +17,25 @@ class _ImageBridge extends MediaBridge {
 }
 
 void main() {
+  testWidgets(
+      'selection preview without editing keeps filenames out of the action bar',
+      (tester) async {
+    final asset = SelectedAsset(id: 'sample', name: 'Android-QA-Portrait.jpg');
+    await tester.pumpWidget(MaterialApp(
+      home: PhotoPreviewScreen(
+        bridge: _ImageBridge(),
+        assets: [asset],
+        initialSelection: [asset],
+        onSelectionChanged: (_) {},
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text(asset.name), findsNothing);
+    expect(find.byKey(const Key('preview-edit')), findsNothing);
+    expect(find.byKey(const Key('preview-selection-toggle')), findsOneWidget);
+  });
+
   for (final staticCopy in [true, false]) {
     testWidgets(
         'photo information is absent even for legacy callers (static=$staticCopy)',

@@ -1057,12 +1057,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                 style: TextButton.styleFrom(foregroundColor: MediaStyle.ink),
                 icon: const Icon(Icons.tune_rounded, size: 20),
                 label: const Text('编辑'))
-          else if (!reviewingRecording && _allowsSelection)
-            ConstrainedBox(
-                constraints: BoxConstraints(
-                    maxWidth: MediaQuery.sizeOf(context).width * .24),
-                child: _assetName(selected))
-          else if (!reviewingRecording)
+          else if (!reviewingRecording && !_allowsSelection)
             Expanded(child: _assetName(selected)),
           if (widget.onEdited != null && !_allowsSelection) const Spacer(),
           if (widget.onRemove != null)
