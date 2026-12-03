@@ -7,6 +7,7 @@ export class PhotoSourceSession {
   private readonly mode: string;
   private readonly count: number;
   private selected: Set<string> = new Set<string>();
+  private editableUris: Set<string> = new Set<string>();
   private captureId: string = '';
   private captureUri: string = '';
   onEnd?: () => void;
@@ -53,13 +54,18 @@ export class PhotoSourceSession {
     return undefined;
   }
 
-  register(uri: string): void {
+  register(uri: string, editable: boolean = false): void {
     if (PhotoSourceSession.current !== this || !uri.startsWith('file://media/Photo/')) return;
-    if (this.count === 1) this.selected.clear();
+    if (this.count === 1) { this.selected.clear(); this.editableUris.clear(); }
     this.selected.add(uri);
+    if (editable) this.editableUris.add(uri);
   }
 
-  remove(uri: string): void { this.selected.delete(uri); }
+  remove(uri: string): void { this.selected.delete(uri); this.editableUris.delete(uri); }
+
+  static allowsEditing(uri: string): boolean {
+    return PhotoSourceSession.current?.editableUris.has(uri) ?? false;
+  }
 
   static acceptsAlbum(id: string, uris: string[]): boolean {
     const visit = PhotoSourceSession.current;

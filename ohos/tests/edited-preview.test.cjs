@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const ts = require('typescript');
 
-function createPicker(t, maximum, initialUris, requestGrant, requestId) {
+function createPicker(t, maximum, initialUris, requestGrant, requestId, editable = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ohos-edited-preview-'));
   t.after(() => fs.rmSync(root, {recursive:true,force:true}));
   const source = fs.readFileSync('ohos/src/main/ets/media/EmbeddedPhotoPicker.ets','utf8').split('\n@Builder')[0];
@@ -49,7 +49,7 @@ function createPicker(t, maximum, initialUris, requestGrant, requestId) {
   const sessions=sessionModule.exports.PhotoSourceSession;
   if (requestId) sessions.begin(requestId,'album','image',maximum);
   const view=new module.exports.EmbeddedPhotoPickerFactory(()=>({filesDir:root}),{},uri=>authorized.push(uri))
-    .create({},3,new Map([['maxAssets',maximum],['selectedUris',initialUris],['selectionRequestId',requestId]]));
+    .create({},3,new Map([['maxAssets',maximum],['selectedUris',initialUris],['selectionRequestId',requestId],['editableAlbum',editable]]));
   view.controllerReady();
   t.after(() => view.dispose());
   return {root, view, replacements, authorized, sessions};
@@ -149,4 +149,25 @@ test('embedded Photos supports 500 URI grants without authorizing initial or Dar
   assert.deepEqual(authorized,[],'host selections must not evict ordinary component library entries');
   view.deselected(uris[0]);
   assert.equal(sessions.acceptsAlbum('many',uris),false);
+});
+
+test('editable host grants support a full album without entering the ordinary 128-item cache', t => {
+  const {view,sessions,authorized} = createPicker(t,500,[],undefined,'editing',true);
+  const uris = Array.from({length:500},(_,i)=>'file://media/Photo/'+(i+1));
+  assert.equal(sessions.allowsEditing(uris[0]),false);
+  uris.forEach(uri=>view.selected(uri));
+  assert.equal(sessions.acceptsAlbum('editing',uris),true);
+  assert.ok(uris.every(uri=>sessions.allowsEditing(uri)));
+  assert.deepEqual(authorized,[]);
+  view.deselected(uris[10]);
+  assert.equal(sessions.allowsEditing(uris[10]),false);
+  sessions.end('editing');
+  assert.ok(uris.every(uri=>!sessions.allowsEditing(uri)));
+});
+test('reference-only host selections never authorize component inspection', t => {
+  const {view,sessions} = createPicker(t,1,[],undefined,'references');
+  const uri='file://media/Photo/1';
+  view.selected(uri);
+  assert.equal(sessions.acceptsAlbum('references',[uri]),true);
+  assert.equal(sessions.allowsEditing(uri),false);
 });

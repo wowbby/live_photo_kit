@@ -23,6 +23,7 @@ class OhosPhotoPickerScreen extends StatefulWidget {
     required this.maxAssets,
     this.completionLabel = '完成',
     this.selectionRequestId,
+    this.referencesOnly = false,
     this.onConfirm,
     this.enableCamera = false,
     this.saveCapturedToAlbum = false,
@@ -33,6 +34,7 @@ class OhosPhotoPickerScreen extends StatefulWidget {
   final List<SelectedAsset> initialSelection;
   final int maxAssets;
   final String? selectionRequestId;
+  final bool referencesOnly;
   final String completionLabel;
   final Future<void> Function(List<SelectedAsset>)? onConfirm;
 
@@ -261,7 +263,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   }
 
   void _updatePreloads() {
-    if (!mounted || widget.selectionRequestId != null) return;
+    if (!mounted || widget.referencesOnly) return;
     widget.bridge.preloadSelection(_ready &&
             _foreground &&
             !_closing &&
@@ -627,6 +629,9 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                     creationParams: {
                       if (widget.selectionRequestId != null)
                         'selectionRequestId': widget.selectionRequestId,
+                      if (widget.selectionRequestId != null &&
+                          !widget.referencesOnly)
+                        'editableAlbum': true,
                       'maxAssets': widget.maxAssets,
                       'albumMode': widget.bridge.options.albumMode.name,
                       if (widget.bridge.options.maxVideoBytes != null)
@@ -720,7 +725,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                 MediaActionBar(
                   confirmLabel: widget.completionLabel,
                   leading: Row(mainAxisSize: MainAxisSize.min, children: [
-                    if (widget.selectionRequestId == null)
+                    if (!widget.referencesOnly)
                       TextButton(
                           key: const Key('album-preview'),
                           onPressed: enabled ? _preview : null,

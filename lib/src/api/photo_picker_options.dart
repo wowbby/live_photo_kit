@@ -22,6 +22,7 @@ class PhotoPickerOptions {
       this.requireCropOnConfirm = false,
       this.selectionEnabled = true,
       this.allowExtendedLimits = false,
+      this.ohosAlbumRequestId,
       this.minRecordingDuration = Duration.zero,
       this.capturePreset,
       this.maxVideoBytes,
@@ -47,6 +48,9 @@ class PhotoPickerOptions {
 
   /// Allow a host with an existing larger selection or recording limit to pass it through.
   final bool allowExtendedLimits;
+
+  /// Request owning OS album grants when the native host reads selected originals.
+  final String? ohosAlbumRequestId;
   final Duration minRecordingDuration;
   final String? capturePreset;
 

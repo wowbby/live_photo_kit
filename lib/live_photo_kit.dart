@@ -9,6 +9,7 @@ export 'src/api/photo_picker.dart'
         PhotoMediaMode,
         PhotoPickerResult,
         PhotoItem,
+        OhosAlbumImage,
         PhotoFile,
         PhotoCaptureInfo,
         PhotoKind,

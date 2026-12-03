@@ -76,8 +76,8 @@ export class EmbeddedPhotoPickerFactory extends PlatformViewFactory {
   create(_context: common.Context, viewId: number, args: Object): PlatformView {
     const parameters = args as Map<string, PickerValue>;
     const maxAssets = parameters.get('maxAssets') as number;
-    const referenceOnly = typeof parameters.get('selectionRequestId') === 'string';
-    const limit = referenceOnly ? 500 : 9;
+    const hostAlbum = typeof parameters.get('selectionRequestId') === 'string';
+    const limit = hostAlbum ? 500 : 9;
     if (!Number.isInteger(maxAssets) || maxAssets < 1 || maxAssets > limit) {
       throw new Error(`照片选择上限必须为 1 到 ${limit} 张。`);
     }
@@ -120,8 +120,10 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     const requestId = parameters.get('selectionRequestId');
     if (typeof requestId === 'string') {
       this.visit = PhotoSourceSession.album(requestId, String(mode), maximum);
-      // The host consumes these URIs itself. Its selections must not evict the component's cached media.
-      this.authorizePickedUri = (uri: string): void => { this.visit?.register(uri); };
+      const editable = parameters.get('editableAlbum') === true;
+      if (editable && !this.visit) throw new Error('图片选择会话已失效，请重新打开相册。');
+      // Scope H5 grants to this visit, without evicting the ordinary picker’s authorization cache.
+      this.authorizePickedUri = (uri: string): void => { this.visit?.register(uri, editable); };
     } else {
       this.authorizePickedUri = authorizePickedUri;
     }

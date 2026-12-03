@@ -9,6 +9,7 @@ import image from '@ohos.multimedia.image';
 import media from '@ohos.multimedia.media';
 import window from '@ohos.window';
 import { BinaryMessenger, MethodCall, MethodCallHandler, MethodChannel, MethodResult } from '@ohos/flutter_ohos';
+import { PhotoSourceSession } from './PhotoSourceSession';
 import { PreviewSession } from './PreviewSession';
 import { videoAudioFlag, videoRotation, writeVideoCover } from './VideoFile';
 import { CameraCapture, CameraCaptureError } from './CameraCapture';
@@ -269,6 +270,10 @@ export class MediaChannel implements MethodCallHandler {
     this.releaseResources(token);
   }
 
+  private canRead(uri: string): boolean {
+    return this.selected.has(uri) || PhotoSourceSession.allowsEditing(uri);
+  }
+
   private pruneAuthorizations(): void {
     for (const entry of this.selected) {
       if (Date.now() - entry[1] > 24 * 60 * 60 * 1000) {
@@ -362,7 +367,7 @@ export class MediaChannel implements MethodCallHandler {
     if (this.disposed) throw new Error('媒体通道已关闭。');
     this.prepareCache();
     this.pruneAuthorizations();
-    if (!this.selected.has(uri)) throw new Error('请重新选择并在相册勾选此照片，以获得读取授权。');
+    if (!this.canRead(uri)) throw new Error('请重新选择并在相册勾选此照片，以获得读取授权。');
     if (this.inspecting.has(uri)) throw new Error('此照片正在读取，请稍后重试。');
     const cached = this.cache.get(uri);
     if (!refresh && cached && cached.answer.get('exportReady') === true && this.cacheValid(cached)) {
@@ -558,7 +563,7 @@ export class MediaChannel implements MethodCallHandler {
       answer.set('status', 'incomplete');
       warnings.push(`无法获得完整资源：${failure.message}。云端资源请先在图库下载后重试；不会将单图标记为完整实况。`);
     }
-    if (this.disposed || lease.retired || !this.selected.has(uri)) {
+    if (this.disposed || lease.retired || !this.canRead(uri)) {
       this.retire(lease);
       throw new Error('资源读取已失效，请重新选择或重试。');
     }
@@ -712,7 +717,7 @@ export class MediaChannel implements MethodCallHandler {
       entry.answer.get('assetId') === assetId && entry.answer.get('stillPath') === stillPath &&
       (entry.answer.get('videoPath') || '') === (videoPath || '');
     const current = this.cache.get(assetId);
-    if (current && (this.selected.has(assetId) || this.importedPairs.has(assetId)) && matches(current)) return current;
+    if (current && (this.canRead(assetId) || this.importedPairs.has(assetId)) && matches(current)) return current;
     for (const entry of this.retainedVersions.values()) if (this.isRetained(entry.folder) && matches(entry)) return entry;
     return undefined;
   }

@@ -24,6 +24,7 @@ import 'photo_picker_options.dart';
 export 'photo_picker_options.dart';
 
 part 'photo_models.dart';
+part 'ohos_editable_album.dart';
 part 'photo_package.dart';
 part 'photo_error.dart';
 part 'photo_draft_lifetime.dart';
@@ -86,6 +87,14 @@ class PhotoPicker {
     return withPlatformPicker(
         () => _bridge.pickAlbumUris(context, requestId, options));
   }
+
+  /// Use the full OpenHarmony album with a native host that reads original URIs.
+  /// Copy edited files inside [onConfirm]. The picker owns their temporary directory.
+  static Future<bool> pickEditableOhosAlbum(BuildContext context,
+          {required PhotoPickerOptions options,
+          required Future<void> Function(List<OhosAlbumImage>) onConfirm}) =>
+      pickOhosHostImages(context,
+          bridge: _bridge, options: options, onConfirm: onConfirm);
 
   /// [validateSelection] can reject prepared files before the picker closes.
   /// Files are borrowed for the callback duration. Throw to allow reselection.

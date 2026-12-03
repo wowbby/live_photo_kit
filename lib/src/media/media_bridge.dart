@@ -361,6 +361,7 @@ class MediaBridge {
                   initialSelection: const [],
                   maxAssets: options.maxCount,
                   selectionRequestId: requestId,
+                  referencesOnly: true,
                 )),
       );
       return selected?.map((asset) => asset.id).toList(growable: false);
@@ -398,6 +399,7 @@ class MediaBridge {
               bridge: this,
               initialSelection: existing,
               maxAssets: maxAssets,
+              selectionRequestId: options.ohosAlbumRequestId,
               completionLabel: completionLabel,
               onConfirm: onConfirm,
               enableCamera: enableCamera,
