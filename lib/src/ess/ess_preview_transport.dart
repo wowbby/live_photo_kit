@@ -1,0 +1,163 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+/// The host signs GET /api/file/requrl, verifies the response and returns its
+/// decoded JSON body. The callback and signed upload URL stay inside the app.
+typedef EssUploadUrlRequester = Future<Map<String, dynamic>> Function(
+  Map<String, String> parameters,
+);
+
+/// A signed PUT for one object. Keep tickets in memory inside the app.
+class EssPreviewTicket {
+  const EssPreviewTicket._(
+      this.mediaType, this.nameExtension, this._url, this._callback);
+
+  final String mediaType;
+  final String nameExtension;
+  final Uri _url;
+  final String _callback;
+}
+
+class EssPreviewTicketExpired implements Exception {
+  const EssPreviewTicketExpired();
+
+  @override
+  String toString() => 'ESS upload ticket has expired.';
+}
+
+class EssPreviewTransport {
+  const EssPreviewTransport({required this.requestUploadUrl});
+
+  final EssUploadUrlRequester requestUploadUrl;
+  static const String appType = '617';
+  static const _connectTimeout = Duration(seconds: 10);
+  static const _uploadTimeout = Duration(minutes: 3);
+
+  /// Returns the HTTPS download URL supplied by the ESS storage callback.
+  Future<String> upload({
+    required File file,
+    required String mediaType,
+    required String nameExtension,
+    required String accessToken,
+  }) async {
+    final ticket = await requestTicket(
+        mediaType: mediaType,
+        nameExtension: nameExtension,
+        accessToken: accessToken);
+    return put(file: file, ticket: ticket);
+  }
+
+  /// Requires the actual extension and media type that this ticket will upload.
+  Future<EssPreviewTicket> requestTicket({
+    required String mediaType,
+    required String nameExtension,
+    required String accessToken,
+  }) async {
+    if ((mediaType != '0' && mediaType != '3') ||
+        !RegExp(r'^[A-Za-z0-9]+$').hasMatch(nameExtension) ||
+        accessToken.trim().isEmpty) {
+      throw ArgumentError('Invalid ESS media upload parameters.');
+    }
+    final Map<String, dynamic> response;
+    try {
+      response = await requestUploadUrl({
+        'appType': appType,
+        'accessToken': accessToken,
+        'nameExtension': nameExtension,
+        'mediaType': mediaType,
+        'uploadMethod': '0',
+      }).timeout(_connectTimeout);
+    } catch (_) {
+      // A host/network exception can contain the signed request or token.
+      throw const HttpException('ESS upload credential request failed.');
+    }
+    final data = response['data'];
+    if (data is! Map<String, dynamic> ||
+        !_successCode(response['errorCode']) ||
+        !_successCode(data['errorCode'])) {
+      throw const HttpException('ESS refused upload credentials.');
+    }
+    final uploadUrl = _httpsUri(data['url']);
+    final callback = data['callback'];
+    if (uploadUrl == null || callback is! String || callback.trim().isEmpty) {
+      throw const HttpException('Invalid ESS upload credentials.');
+    }
+    return EssPreviewTicket._(mediaType, nameExtension, uploadUrl, callback);
+  }
+
+  Future<String> put(
+      {required File file, required EssPreviewTicket ticket}) async {
+    final client = HttpClient()..connectionTimeout = _connectTimeout;
+    try {
+      final expires =
+          int.tryParse(ticket._url.queryParameters['Expires'] ?? '');
+      if (expires != null &&
+          expires <= DateTime.now().millisecondsSinceEpoch ~/ 1000) {
+        throw const EssPreviewTicketExpired();
+      }
+      final length = await file.length();
+      if (length == 0) {
+        throw const FileSystemException('Empty ESS upload file.');
+      }
+      final request = await client.putUrl(ticket._url).timeout(_connectTimeout);
+      request.followRedirects = false;
+      request.headers
+          .set(HttpHeaders.contentTypeHeader, 'application/octet-stream');
+      request.headers.set('x-oss-callback', ticket._callback);
+      request.contentLength = length;
+      await request.addStream(file.openRead()).timeout(_uploadTimeout);
+      final result = await request.close().timeout(_uploadTimeout);
+      final bytes =
+          await result.fold<BytesBuilder>(BytesBuilder(), (body, chunk) {
+        if (body.length + chunk.length > 64 * 1024) {
+          throw const FormatException('ESS callback exceeded its size limit.');
+        }
+        return body..add(chunk);
+      }).timeout(_connectTimeout);
+      final body = utf8.decode(bytes.takeBytes());
+      if (result.statusCode == HttpStatus.forbidden &&
+          (body.contains('<Code>SecurityTokenExpired</Code>') ||
+              body.contains('<Code>RequestExpired</Code>') ||
+              body.contains('<Message>Request has expired.</Message>'))) {
+        throw const EssPreviewTicketExpired();
+      }
+      if (result.statusCode != HttpStatus.ok) {
+        throw const HttpException('ESS PUT failed.');
+      }
+      final decoded = jsonDecode(body);
+      if (decoded is Map<String, dynamic>) {
+        final status = decoded['Status'] ?? decoded['status'];
+        final url = decoded['Url'] ?? decoded['url'] ?? decoded['URL'];
+        if (status is String &&
+            status.toLowerCase() == 'ok' &&
+            _httpsUri(url) != null) {
+          return url as String;
+        }
+      }
+      throw const FormatException('Invalid ESS storage callback.');
+    } on EssPreviewTicketExpired {
+      rethrow;
+    } catch (_) {
+      // Exceptions from dart:io can include the complete signed URI.
+      throw const HttpException('ESS media upload failed.');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  static bool _successCode(dynamic code) =>
+      code == null || code == 0 || code == '0';
+
+  static Uri? _httpsUri(dynamic value) {
+    if (value is! String || value.trim() != value || value.isEmpty) return null;
+    final uri = Uri.tryParse(value);
+    return uri != null &&
+            uri.isScheme('https') &&
+            uri.host.isNotEmpty &&
+            uri.userInfo.isEmpty
+        ? uri
+        : null;
+  }
+}

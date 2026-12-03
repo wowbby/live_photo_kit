@@ -42,6 +42,68 @@ Use `PhotoPicker.captureAndReview` to open the camera directly, and `PhotoMediaM
 
 On iOS, `PhotoPicker.pickVideoAssetId` selects a single Photos identifier for callers that export media themselves. Its `validate` callback can reject a candidate using Photos metadata before selection. Cancellation returns null. To retain a platform-specific picker and its existing file or URI grants, pass its presentation callback to `PhotoPicker.withPlatformPicker`. The component coordinates it with other picker visits and the provider owns its result.
 
+## H5 temporary ESS preview uploads
+
+Register `chooseMediaAndUploadToEss` in the host WebView and forward the
+decoded arguments to the optional uploader. The host supplies its current
+session token and a signed GET to `/api/file/requrl`. Return the decoded ESS
+credential response from that GET, after verifying it in the host.
+
+```dart
+import 'package:live_photo_kit/ess_preview_upload.dart';
+
+final uploader = EssPreviewUploader(
+  getAccessToken: currentSessionToken,
+  requestUploadUrl: requestSignedUploadUrl,
+);
+
+final reply = await uploader.handleH5Call(context, arguments,
+    embeddedInHostRoute: true); // Set for an album inside a host-owned route.
+// Deliver reply once to the document that made this call.
+```
+
+`embeddedInHostRoute` defaults to false. On OpenHarmony the host must also
+mount the picker overlay described below. A call can select 1–9 media items.
+Photos include both stills and live photos. H5 can supply only `maxCount` and
+`mediaTypes`, or include per-format estimates when known.
+
+```json
+{
+  "maxCount": 2,
+  "mediaTypes": ["photo", "video"],
+  "prefetch": [
+    {"mimeType": "image/jpeg", "count": 2},
+    {"mimeType": "video/quicktime", "count": 1}
+  ]
+}
+```
+
+Each ticket uses `appType=617`, the media type and its canonical filename
+extension. A format estimate counts files. For example, one live photo can
+use one image ticket and one video ticket. The uploader requests missing
+formats after confirmation, including any format introduced by editing.
+Selection count alone can be supplied without prefetch. Only matching tickets
+from the same call and login are reused. The app keeps signing parameters
+and upload credentials private.
+
+A successful response contains HTTPS preview links in selection order.
+A live photo occupies one item and requires both uploads. Editing a live
+photo or switching off motion delivers the confirmed still.
+
+```json
+{"status":"success","items":[
+  {"kind":"live","imageUrl":"https://preview.example/still","videoUrl":"https://preview.example/motion"},
+  {"kind":"video","videoUrl":"https://preview.example/video"}
+]}
+```
+
+A still item contains `kind: "still"` and `imageUrl`. Cancellation returns
+`{"status":"cancelled","items":[]}`. On failure the response contains
+`status: "error"` and an error code, with zero-based `index` and file `role`
+when a particular file failed. A successful PUT may already have created
+a temporary object even if another upload later fails. URL lifetime and
+playback compatibility depend on the service and target WebView.
+
 ## Host setup
 
 - Provide a Material app with Flutter localization delegates. The package requires Dart 3.6.2 or later in the Dart 3 series.

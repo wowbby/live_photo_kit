@@ -24,9 +24,9 @@ Future<PhotoPackage> _persist(List<PhotoItem> items, Directory root,
               throw const FileSystemException('无效资源。');
             }
             // Names from platform metadata never become path components.
-            final extension = _extension(file.mimeType);
+            final extension = mediaFileExtension(file.mimeType) ?? 'bin';
             final destination =
-                File(p.join(folder.path, '${stored.length}$extension'));
+                File(p.join(folder.path, '${stored.length}.$extension'));
             final digest = await copyVerifiedFile(
                 File(file.path), destination, file.bytes);
             final entry = <String, Object?>{
@@ -111,24 +111,6 @@ Future<PhotoPackage> _persist(List<PhotoItem> items, Directory root,
     throw _kitError(error, fallback: PhotoKitErrorCode.storageFailure);
   }
 }
-
-String _extension(String mime) => switch (mime) {
-      'image/jpeg' => '.jpg',
-      'image/png' => '.png',
-      'image/heic' => '.heic',
-      'image/heif' => '.heif',
-      'image/avif' => '.avif',
-      'image/webp' => '.webp',
-      'video/mp4' => '.mp4',
-      'video/quicktime' => '.mov',
-      'video/webm' => '.webm',
-      'video/x-matroska' => '.mkv',
-      'video/3gpp' => '.3gp',
-      'video/3gpp2' => '.3g2',
-      'video/mpeg' => '.mpeg',
-      'video/mp2t' => '.ts',
-      _ => '.bin'
-    };
 
 Future<PhotoPackage> _openPackage(Directory directory) async {
   try {

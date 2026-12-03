@@ -10,6 +10,7 @@ import 'package:path/path.dart' as p;
 import '../media/edit_draft_store.dart';
 import '../media/media_asset.dart';
 import '../media/media_bridge.dart';
+import '../media/media_file_extension.dart';
 import '../media/portable_preview_bridge.dart';
 import '../media/photo_preparation.dart';
 import '../media/photo_submission.dart';
