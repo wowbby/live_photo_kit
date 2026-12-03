@@ -111,6 +111,136 @@ void main() {
   PhotoPickerResult selection(List<PreparedPhoto> media) =>
       createPhotoPickerResult(media, MediaBridge());
 
+  test('the host configures an upload limit of 1 through 18', () {
+    EssPreviewUploader make(int limit) => EssPreviewUploader(
+        requestUploadUrl: transport.requestUploadUrl,
+        getAccessToken: () async => token,
+        maxConcurrentUploads: limit);
+    expect(uploader.maxConcurrentUploads, 3);
+    expect(make(1).maxConcurrentUploads, 1);
+    expect(make(18).maxConcurrentUploads, 18);
+    for (final invalid in [0, 19]) {
+      expect(() => make(invalid), throwsRangeError);
+    }
+  });
+
+  for (final limit in [1, 6, 18]) {
+    test('uploads nine live pairs with at most $limit active files', () async {
+      final configured = EssPreviewUploader.withTransport(
+          transport: transport,
+          getAccessToken: () async => token,
+          maxConcurrentUploads: limit);
+      final saturated = Completer<void>();
+      final unblock = Completer<void>();
+      var active = 0;
+      var peak = 0;
+      transport.beforePut = (_) async {
+        active++;
+        if (active > peak) peak = active;
+        if (active == limit && !saturated.isCompleted) saturated.complete();
+        await unblock.future;
+        active--;
+      };
+      final picked =
+          selection(List.generate(9, (i) => media('live-$i', PhotoKind.live)));
+      final pending =
+          configured.chooseMediaAndUploadToEss(pick: () async => picked);
+      try {
+        await saturated.future.timeout(const Duration(seconds: 2));
+        expect(picked.isDisposed, isFalse);
+      } finally {
+        unblock.complete();
+      }
+      final result = await pending;
+      expect(peak, limit);
+      expect(result['status'], 'success');
+      expect(result['items'], [
+        for (var i = 0; i < 9; i++)
+          {
+            'kind': 'live',
+            'imageUrl': 'https://preview.example/live-$i.jpg',
+            'videoUrl': 'https://preview.example/live-$i.mov'
+          }
+      ]);
+      expect(picked.isDisposed, isTrue);
+    });
+  }
+
+  test('a failed worker keeps the selection alive until active PUTs finish',
+      () async {
+    final configured = EssPreviewUploader.withTransport(
+        transport: transport,
+        getAccessToken: () async => token,
+        maxConcurrentUploads: 2);
+    final videoStarted = Completer<void>();
+    final holdVideo = Completer<void>();
+    final imageFailed = Completer<void>();
+    transport.beforePut = (ticket) async {
+      if (ticket.mediaType == '3') {
+        videoStarted.complete();
+        await holdVideo.future;
+      } else {
+        await videoStarted.future;
+        imageFailed.complete();
+        throw StateError('upload failed');
+      }
+    };
+    final picked = selection(
+        [media('pair', PhotoKind.live), media('queued', PhotoKind.still)]);
+    final result =
+        configured.chooseMediaAndUploadToEss(pick: () async => picked);
+    try {
+      await imageFailed.future.timeout(const Duration(seconds: 2));
+      await Future<void>.delayed(Duration.zero);
+      expect(picked.isDisposed, isFalse);
+      expect(transport.puts, hasLength(2));
+    } finally {
+      holdVideo.complete();
+    }
+    expect(await result, {
+      'status': 'error',
+      'code': 'uploadFailed',
+      'index': 0,
+      'role': 'image'
+    });
+    expect(transport.puts, hasLength(2));
+    expect(picked.isDisposed, isTrue);
+  });
+
+  test('speculative signing stays capped at three for a larger upload pool',
+      () async {
+    final saturated = Completer<void>();
+    final unblock = Completer<void>();
+    final pick = Completer<PhotoPickerResult>();
+    var signatures = 0;
+    final configured = EssPreviewUploader(
+        getAccessToken: () async => token,
+        maxConcurrentUploads: 9,
+        requestUploadUrl: (parameters) async {
+          signatures++;
+          if (signatures == 3) saturated.complete();
+          await unblock.future;
+          return {
+            'data': {
+              'url': 'https://upload.example/prepared',
+              'callback': 'test'
+            }
+          };
+        });
+    final result = configured.chooseMediaAndUploadToEss(
+        pick: () => pick.future,
+        prefetch: const [EssPreviewHint(mimeType: 'image/jpeg', count: 9)]);
+    try {
+      await saturated.future.timeout(const Duration(seconds: 2));
+      expect(signatures, 3);
+      pick.complete(PhotoPickerResult.cancelled());
+      expect((await result)['status'], 'cancelled');
+    } finally {
+      unblock.complete();
+    }
+    expect(signatures, 3);
+  });
+
   testWidgets(
       'unresponsive login completes the call and releases the selection',
       (tester) async {

@@ -23,14 +23,24 @@ class EssPreviewHint {
 class EssPreviewUploader {
   EssPreviewUploader({
     required EssUploadUrlRequester requestUploadUrl,
-    required this.getAccessToken,
-  }) : _transport = EssPreviewTransport(requestUploadUrl: requestUploadUrl);
+    required Future<String> Function() getAccessToken,
+    int maxConcurrentUploads = 3,
+  }) : this.withTransport(
+            transport: EssPreviewTransport(requestUploadUrl: requestUploadUrl),
+            getAccessToken: getAccessToken,
+            maxConcurrentUploads: maxConcurrentUploads);
 
   @visibleForTesting
   EssPreviewUploader.withTransport({
     required EssPreviewTransport transport,
     required this.getAccessToken,
-  }) : _transport = transport;
+    int maxConcurrentUploads = 3,
+  })  : _transport = transport,
+        maxConcurrentUploads = RangeError.checkValueInInterval(
+            maxConcurrentUploads, 1, 18, 'maxConcurrentUploads');
+
+  /// Maximum physical files signed and uploaded concurrently per confirmed call.
+  final int maxConcurrentUploads;
 
   final EssPreviewTransport _transport;
   final Future<String> Function() getAccessToken;
@@ -103,7 +113,7 @@ class EssPreviewUploader {
       final output = [
         for (final item in items) <String, Object>{'kind': item.kind.name}
       ];
-      await _inParallel(jobs, (job) async {
+      await _inParallel(jobs, maxConcurrentUploads, (job) async {
         try {
           final url = await pool.upload(job.file, token);
           output[job.index]['${job.file.role.name}Url'] = url;
@@ -189,9 +199,10 @@ class _FileFailure implements Exception {
   final String role, code;
 }
 
-/// At most three workers per phase. Wait for active workers before releasing
+/// Wait for active workers before releasing
 /// picker-owned files, including on the first upload error.
-Future<void> _inParallel<T>(List<T> jobs, Future<void> Function(T) run) async {
+Future<void> _inParallel<T>(
+    List<T> jobs, int concurrency, Future<void> Function(T) run) async {
   final iterator = jobs.iterator;
   bool failed = false;
   Future<void> worker() async {
@@ -205,7 +216,8 @@ Future<void> _inParallel<T>(List<T> jobs, Future<void> Function(T) run) async {
     }
   }
 
-  await Future.wait([for (int i = 0; i < jobs.length && i < 3; i++) worker()]);
+  await Future.wait(
+      [for (int i = 0; i < jobs.length && i < concurrency; i++) worker()]);
 }
 
 /// Per-call tickets, bound to the login and exact delivery format. An unused
@@ -234,7 +246,7 @@ class _TicketPool {
       final formats = [
         for (final hint in hints) ...List.filled(hint.count, hint.mimeType)
       ];
-      await _inParallel(formats, (mime) async {
+      await _inParallel(formats, 3, (mime) async {
         if (!_preparing) return;
         final ticket = _tryPrepare(mime, token);
         _tickets.putIfAbsent(mime, Queue.new).add(ticket);

@@ -55,6 +55,7 @@ import 'package:live_photo_kit/ess_preview_upload.dart';
 final uploader = EssPreviewUploader(
   getAccessToken: currentSessionToken,
   requestUploadUrl: requestSignedUploadUrl,
+  maxConcurrentUploads: 6,
 );
 
 final reply = await uploader.handleH5Call(context, arguments,
@@ -85,6 +86,10 @@ formats after confirmation, including any format introduced by editing.
 Selection count alone can be supplied without prefetch. Only matching tickets
 from the same call and login are reused. The app keeps signing parameters
 and upload credentials private.
+
+The host can set `maxConcurrentUploads` from 1 through 18. The default is 3.
+This limits concurrent files per confirmed selection. Each live photo contributes
+two files. Speculative ticket requests during selection have a separate limit of 3.
 
 A successful response contains HTTPS preview links in selection order.
 A live photo occupies one item and requires both uploads. Editing a live
