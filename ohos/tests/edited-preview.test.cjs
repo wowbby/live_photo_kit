@@ -28,11 +28,16 @@ function createPicker(t, maximum, initialUris, requestGrant, requestId) {
   vm.runInNewContext(ts.transpileModule(draftSource,{compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,{
     exports:draftModule.exports,require:()=>({default:{lstatSync:fs.lstatSync,readTextSync:p=>fs.readFileSync(p,'utf8')}})
   });
+  const colors = {};
+  const colorsSource = fs.readFileSync('ohos/src/main/ets/media/MediaColors.ets', 'utf8');
+  vm.runInNewContext(ts.transpileModule(colorsSource, {compilerOptions:{module:ts.ModuleKind.CommonJS}}).outputText,
+    {exports: colors});
   vm.runInNewContext(code,{module,exports:module.exports,Map,AppStorage:{
     setOrCreate:(k,v)=>storage.set(k,v),get:k=>storage.get(k)
   },require(id) {
     if (id==='./PhotoSourceSession') return sessionModule.exports;
     if (id==='./DraftSession') return draftModule.exports;
+    if (id==='./MediaColors') return colors;
     if (id==='@ohos/flutter_ohos') return native;
     if (id.endsWith('PhotoPickerComponent')) return picker;
     if (id.endsWith('deviceInfo')) return {default:{sdkApiVersion:17}};
@@ -85,6 +90,8 @@ test('single selection replaces its previous URI and tolerates the old deselect 
   const a = 'file://media/Photo/1', b = 'file://media/Photo/2';
   const {view} = createPicker(t, 1, [a]);
   assert.equal(view.options.selectMode, 0);
+  assert.equal(view.options.checkBoxColor, '#FF02C160');
+  assert.equal(view.options.checkboxTextColor, '#FFFFFFFF');
   view.selected(b);
   view.deselected(a);
   let uris;

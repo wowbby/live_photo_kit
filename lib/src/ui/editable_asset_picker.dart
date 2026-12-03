@@ -320,7 +320,7 @@ class EditableAssetPickerDelegate
           if (_checkingVideo)
             const Align(
                 alignment: Alignment.topCenter,
-                child: LinearProgressIndicator()),
+                child: LinearProgressIndicator(color: MediaStyle.accent)),
           if (_capturing || (_completing && !embeddedAlbum))
             Positioned.fill(child: _preparationOverlay()),
         ]),

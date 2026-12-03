@@ -20,7 +20,8 @@ class _Album {
   late final Future<List<SelectedAsset>?> result;
   int confirmations = 0;
 
-  Future<void> open(WidgetTester tester) async {
+  Future<void> open(WidgetTester tester,
+      {String completionLabel = '完成'}) async {
     const channel = MethodChannel('com.fluttercandies/photo_manager');
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, (call) async {
@@ -56,8 +57,9 @@ class _Album {
     final context = tester.element(find.byKey(home));
     result = bridge.withEditDirectory(
         Directory.systemTemp,
-        () => bridge.pick(context, const [], maxAssets: 1,
-                onConfirm: (selection) async {
+        () => bridge.pick(context, const [],
+                maxAssets: 1,
+                completionLabel: completionLabel, onConfirm: (selection) async {
               confirmations++;
               bridge.preparation.begin(selection.length);
               try {
@@ -75,10 +77,19 @@ class _Album {
       await tester.pump(const Duration(milliseconds: 16));
     }
     expect(check, findsOneWidget);
-    expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+    final disabled = tester.widget<FilledButton>(complete);
+    expect(disabled.onPressed, isNull);
+    expect(disabled.style!.backgroundColor!.resolve({WidgetState.disabled}),
+        const Color(0xff303839));
+    expect(disabled.style!.foregroundColor!.resolve({WidgetState.disabled}),
+        const Color(0xffb5c1bf));
     await tester.tap(check);
     await tester.pump();
-    expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
+    final enabled = tester.widget<FilledButton>(complete);
+    expect(enabled.onPressed, isNotNull);
+    expect(
+        enabled.style!.backgroundColor!.resolve({}), const Color(0xff02c160));
+    expect(enabled.style!.foregroundColor!.resolve({}), Colors.white);
   }
 }
 
@@ -109,7 +120,8 @@ void main() {
       'a slow confirmation blocks repeat and back, and can be cancelled',
       (tester) async {
     final album = _Album();
-    await album.open(tester);
+    await album.open(tester, completionLabel: '发送');
+    expect(find.text('发送 (1)'), findsOneWidget);
     final bounds = tester.getRect(complete);
     final point = bounds.center;
     await tester.tapAt(point);
@@ -123,6 +135,15 @@ void main() {
     expect(progress, findsNothing);
     expect(spinner, findsOneWidget);
     expect(tester.getSize(spinner), const Size.square(16));
+    expect(
+        tester.widget<CircularProgressIndicator>(spinner).color, Colors.white);
+    expect(
+        tester
+            .widget<FilledButton>(complete)
+            .style!
+            .backgroundColor!
+            .resolve({WidgetState.disabled}),
+        const Color(0xff02c160));
     expect(tester.getRect(complete), bounds);
     expect(tester.getRect(cancel).center.dy, closeTo(bounds.center.dy, 1));
     expect(find.text('取消准备'), findsNothing);

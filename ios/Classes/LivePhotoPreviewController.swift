@@ -182,7 +182,7 @@ final class LivePhotoPreviewController: UIViewController, PHLivePhotoViewDelegat
 
     private func updateSoundButton() {
         MediaControlStyle.icon(soundButton, livePhotoView.isMuted ? "speaker.slash" : "speaker.wave.2",
-                               livePhotoView.isMuted ? "开启声音" : "静音")
+                               livePhotoView.isMuted ? "开启声音" : "静音", active: !livePhotoView.isMuted)
     }
 
     @objc private func suspendPlayback() {
@@ -260,7 +260,7 @@ final class LivePhotoPreviewController: UIViewController, PHLivePhotoViewDelegat
         configureAudio()
         played = true
         isPlaying = true
-        MediaControlStyle.icon(playButton, "pause", "暂停")
+        MediaControlStyle.icon(playButton, "pause", "暂停", active: true)
         statusLabel.text = "实况播放中"
     }
 

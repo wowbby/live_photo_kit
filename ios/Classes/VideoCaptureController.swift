@@ -168,8 +168,8 @@ final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDeleg
             let button = UIButton(type: .system)
             button.setTitle("\(Int(factor))×", for: .normal)
             let selected = abs(factor - current) < 0.1
-            button.setTitleColor(selected ? .black : .white, for: .normal)
-            button.backgroundColor = selected ? .white : MediaControlStyle.surface
+            button.setTitleColor(.white, for: .normal)
+            button.backgroundColor = selected ? MediaControlStyle.accent : MediaControlStyle.surface
             button.layer.cornerRadius = 22
             button.titleLabel?.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(
                 for: .systemFont(ofSize: 15, weight: .semibold), maximumPointSize: 21)
@@ -506,13 +506,7 @@ private final class RecordedTakeView: UIView {
         back.addAction(UIAction { [weak self] _ in self?.retake?() }, for: .touchUpInside)
         use.setTitle(confirmText, for: .normal)
         use.accessibilityIdentifier = "recording-confirm"
-        use.setTitleColor(MediaControlStyle.onAccent, for: .normal)
-        use.backgroundColor = MediaControlStyle.accent
-        use.layer.cornerRadius = 12
-        use.layer.cornerCurve = .continuous
-        use.titleLabel?.font = UIFontMetrics(forTextStyle: .callout).scaledFont(for: .systemFont(ofSize: 16, weight: .semibold))
-        use.titleLabel?.adjustsFontForContentSizeCategory = true
-        use.titleLabel?.adjustsFontSizeToFitWidth = true
+        MediaControlStyle.confirmation(use)
         use.addAction(UIAction { [weak self] _ in self?.confirm?() }, for: .touchUpInside)
         retry.setTitle("回放失败，点击重试", for: .normal)
         retry.setTitleColor(.white, for: .normal)

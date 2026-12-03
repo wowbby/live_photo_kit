@@ -77,6 +77,21 @@ void main() {
             of: find.byKey(ValueKey('video-preview-$id')),
             matching: find.byType(MediaSelectionBackdrop)))
         .order;
+    final confirm = find.byType(MaterialButton);
+    final disabledGrid = tester.widget<MaterialButton>(confirm);
+    expect(disabledGrid.onPressed, isNull);
+    final disabledBackground = Theme.of(tester.element(confirm)).splashColor;
+    expect(disabledGrid.disabledColor, disabledBackground);
+    final label = find.descendant(of: confirm, matching: find.byType(RichText));
+    Color? labelColor() => tester.widget<RichText>(label).text.style?.color;
+    expect(labelColor(), MediaStyle.theme.textTheme.bodySmall?.color);
+    void expectActiveConfirm() {
+      final button = tester.widget<MaterialButton>(confirm);
+      expect(button.onPressed, isNotNull);
+      expect(button.color, const Color(0xff02c160));
+      expect(labelColor(), Colors.white);
+    }
+
     expect(order(allowed), isNull);
     expect(shade('allowed'), isNull);
     await tester.tap(long);
@@ -90,6 +105,7 @@ void main() {
     await tester.pump();
     expect(order(allowed), 1);
     expect(shade('allowed'), 1);
+    expectActiveConfirm();
     expect(order(long), isNull);
 
     final allowedTile = find.byKey(const ValueKey('video-preview-allowed'));
@@ -105,13 +121,16 @@ void main() {
     await tester.tap(check);
     await tester.pump();
     expect(viewerChecked(), isFalse);
+    final disabledViewer = tester.widget<MaterialButton>(confirm);
+    expect(disabledViewer.onPressed, isNull);
+    expect(disabledViewer.disabledColor, disabledBackground);
+    expect(labelColor(), MediaStyle.theme.textTheme.bodyLarge?.color);
     await tester.tap(check);
     await tester.pump();
     expect(viewerChecked(), isTrue);
 
-    final confirm = find.byWidgetPredicate(
-        (widget) => widget is MaterialButton && widget.onPressed != null);
     expect(confirm, findsOneWidget);
+    expectActiveConfirm();
     await tester.tap(confirm);
     await tester.pumpAndSettle();
     expect(await picked, 'allowed');

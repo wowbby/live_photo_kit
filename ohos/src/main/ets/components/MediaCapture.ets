@@ -6,6 +6,7 @@ import fs from '@ohos.file.fs';
 import fileUri from '@ohos.file.fileuri';
 import { CaptureRoute, CaptureRequest } from '../media/CaptureRoute';
 import { RecordingCamera } from '../media/RecordingCamera';
+import { MEDIA_ACCENT } from '../media/MediaColors';
 
 @Component
 export struct MediaCapture {
@@ -268,9 +269,9 @@ export struct MediaCapture {
             ForEach(this.stops, (ratio: number) => {
               Button({ type: ButtonType.Circle }) {
                 Text(ratio.toString() + '×').fontSize(14).fontWeight(FontWeight.Medium)
-                  .fontColor(this.zoom === ratio ? '#09251C' : Color.White)
+                  .fontColor(Color.White)
               }.width(44).height(44).padding(0)
-                .backgroundColor(this.zoom === ratio ? '#E0F7EF' : Color.Transparent)
+                .backgroundColor(this.zoom === ratio ? MEDIA_ACCENT : Color.Transparent)
                 .accessibilityText(ratio.toString() + ' 倍变焦' + (this.zoom === ratio ? '，已选中' : ''))
                 .onClick(() => { if (this.camera?.setZoom(ratio)) this.zoom = ratio; })
             }, (ratio: number) => ratio.toString())
@@ -280,7 +281,7 @@ export struct MediaCapture {
       }.layoutWeight(1).width('100%').clip(true)
       Row({ space: 7 }) {
         if (this.phase === 'recording') {
-          Circle().width(7).height(7).fill('#68E1BA')
+          Circle().width(7).height(7).fill(MEDIA_ACCENT)
         }
         Text(this.phase === 'preparing' ? '正在打开相机…' :
           (this.phase === 'finishing' || this.phase === 'stopping') ? '正在保存…' :
@@ -295,8 +296,8 @@ export struct MediaCapture {
         if (this.phase === 'review') {
           Blank()
           Button(this.request?.confirmText || '使用', { type: ButtonType.Normal })
-            .fontSize(16).fontWeight(FontWeight.Medium).fontColor('#09251C')
-            .backgroundColor('#68E1BA').borderRadius(12).height(48)
+            .fontSize(16).fontWeight(FontWeight.Medium).fontColor(Color.White)
+            .backgroundColor(MEDIA_ACCENT).borderRadius(12).height(48)
             .constraintSize({ minWidth: 88, maxWidth: '78%' })
             .padding({ left: 20, right: 20 }).margin({right: 24})
             .onClick(() => this.close('video'))
@@ -306,7 +307,7 @@ export struct MediaCapture {
               MediaIconButton({
                 icon: this.light ? $r('sys.symbol.flashlight_on') : $r('sys.symbol.flashlight_off'),
                 label: this.light ? '关闭补光灯' : '打开补光灯',
-                color: this.light ? '#68E1BA' : '#F5F8F7',
+                color: this.light ? MEDIA_ACCENT : '#F5F8F7',
                 action: () => { if (this.camera?.setLight(!this.light)) this.light = !this.light; }
               })
             }
@@ -314,7 +315,7 @@ export struct MediaCapture {
           Stack() {
             if (this.phase === 'recording') {
               Progress({ value: this.elapsed, total: this.request?.limitMs || 60000, type: ProgressType.Ring })
-                .width(78).height(78).color('#68E1BA').backgroundColor('#45504E')
+                .width(78).height(78).color(MEDIA_ACCENT).backgroundColor('#45504E')
             } else {
               Circle().width(70).height(70).fill(Color.Transparent).stroke(Color.White).strokeWidth(2)
             }

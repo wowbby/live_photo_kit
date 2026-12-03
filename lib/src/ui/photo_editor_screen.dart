@@ -631,7 +631,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
           key: Key(key),
           tooltip: label,
           onPressed: action,
-          color: selected == true ? MediaGridCheck.selectedColor : Colors.white,
+          color: selected == true ? MediaStyle.accent : Colors.white,
           icon: Icon(icon, size: 26),
         ),
       );
@@ -706,7 +706,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
                     ? null
                     : _apply,
             style: TextButton.styleFrom(
-              foregroundColor: Colors.white,
+              foregroundColor: MediaStyle.onAccent,
               minimumSize: const Size(51, 32),
               padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
               tapTargetSize: MaterialTapTargetSize.padded,
@@ -718,13 +718,13 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
                 backgroundColor: WidgetStateProperty.resolveWith((states) =>
                     states.contains(WidgetState.disabled) && !_saving
                         ? Colors.white24
-                        : MediaGridCheck.selectedColor)),
+                        : MediaStyle.accent)),
             child: _saving
                 ? const SizedBox.square(
                     dimension: 16,
                     child: CircularProgressIndicator(
                         strokeWidth: 2,
-                        color: Colors.white,
+                        color: MediaStyle.onAccent,
                         semanticsLabel: '正在保存'))
                 : const Text('完成'),
           ),

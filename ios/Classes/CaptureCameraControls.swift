@@ -1,17 +1,26 @@
 import UIKit
 
 enum MediaControlStyle {
-    static let accent = UIColor(red: 104 / 255, green: 225 / 255, blue: 186 / 255, alpha: 1)
-    static let onAccent = UIColor(red: 9 / 255, green: 37 / 255, blue: 28 / 255, alpha: 1)
+    static let accent = UIColor(red: 2 / 255, green: 193 / 255, blue: 96 / 255, alpha: 1)
     static let surface = UIColor(red: 31 / 255, green: 37 / 255, blue: 39 / 255, alpha: 0.82)
     static let symbolSize = UIImage.SymbolConfiguration(pointSize: 21, weight: .medium)
 
-    static func icon(_ button: UIButton, _ symbol: String, _ label: String) {
+    static func icon(_ button: UIButton, _ symbol: String, _ label: String, active: Bool = false) {
         button.setImage(UIImage(systemName: symbol, withConfiguration: symbolSize), for: .normal)
-        button.tintColor = .white
+        button.tintColor = active ? accent : .white
         button.backgroundColor = surface
         button.layer.cornerRadius = 24
         button.accessibilityLabel = label
+    }
+
+    static func confirmation(_ button: UIButton) {
+        button.setTitleColor(.white, for: .normal)
+        button.backgroundColor = accent
+        button.layer.cornerRadius = 12
+        button.layer.cornerCurve = .continuous
+        button.titleLabel?.font = UIFontMetrics(forTextStyle: .callout).scaledFont(for: .systemFont(ofSize: 16, weight: .semibold))
+        button.titleLabel?.adjustsFontForContentSizeCategory = true
+        button.titleLabel?.adjustsFontSizeToFitWidth = true
     }
 }
 

@@ -11,8 +11,8 @@ abstract final class MediaStyle {
   static const line = Color(0xff394344);
   static const ink = Color(0xfff3f7f6);
   static const muted = Color(0xffb5c1bf);
-  static const accent = Color(0xff68e1ba);
-  static const onAccent = Color(0xff09251c);
+  static const accent = Color(0xff02c160);
+  static const onAccent = Colors.white;
   static const warning = Color(0xffffc799);
 
   static final primary = FilledButton.styleFrom(
@@ -284,7 +284,7 @@ class MediaSelectionBackdrop extends StatelessWidget {
 
 /// Grid check mark. The order number lives independently on the other corner.
 class MediaGridCheck extends StatelessWidget {
-  static const selectedColor = Color(0xff02c160);
+  static const selectedColor = MediaStyle.accent;
   static const _emptyRing = Color(0xe6ffffff);
   static const _emptyFill = Color(0x1a000000);
   const MediaGridCheck({super.key, required this.checked});

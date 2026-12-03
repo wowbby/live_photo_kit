@@ -10,8 +10,7 @@ import android.widget.ImageView
 import kotlin.math.roundToInt
 
 internal object MediaControls {
-    val accent = Color.rgb(104, 225, 186)
-    val onAccent = Color.rgb(9, 37, 28)
+    val accent = Color.rgb(0x02, 0xC1, 0x60)
     val surface = Color.argb(205, 31, 37, 39)
 
     fun dp(context: Context, value: Int) = (context.resources.displayMetrics.density * value).roundToInt()
@@ -22,7 +21,7 @@ internal object MediaControls {
     }
 
     fun actionBackground(context: Context, color: Int, radius: Int) =
-        RippleDrawable(ColorStateList.valueOf(0x337F998F), background(context, color, radius), null)
+        RippleDrawable(ColorStateList.valueOf(0x33FFFFFF), background(context, color, radius), null)
 
     fun icon(context: Context, resource: Int, label: String, action: ImageButton.() -> Unit) = ImageButton(context).apply {
         setImageResource(resource)

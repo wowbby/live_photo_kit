@@ -16,6 +16,7 @@ import { Params } from '@ohos/flutter_ohos/src/main/ets/plugin/platform/Platform
 
 import { PhotoSourceSession } from './PhotoSourceSession';
 import { isOwnedDraftSession } from './DraftSession';
+import { MEDIA_ACCENT } from './MediaColors';
 
 type PickerValue = string | number | boolean | string[] | null;
 const PICKER_OVERLAY_VIEW = 'livePhotoPickerOverlayView';
@@ -133,7 +134,7 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     this.options.preselectedUris = uris.slice();
     this.options.isRepeatSelectSupported = false;
     this.options.isPhotoTakingSupported = false;
-    this.options.checkBoxColor = '#FF02C160';
+    this.options.checkBoxColor = MEDIA_ACCENT;
     this.options.checkboxTextColor = '#FFFFFFFF';
     this.options.photoBrowserBackgroundColorMode = PickerColorMode.DARK;
     // Older pickers choose their own foreground; keep their matching background.

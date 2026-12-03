@@ -72,7 +72,7 @@ class VideoAlbumDelegate extends AssetPickerDelegate {
       locale: usePlatformPlayer ? Localizations.maybeLocaleOf(context) : null,
       shouldAutoplayPreview: pickerConfig.shouldAutoplayPreview,
       selectPredicate: pickerConfig.selectPredicate,
-      pickerTheme: pickerConfig.pickerTheme,
+      pickerTheme: pickerConfig.pickerTheme ?? MediaStyle.theme,
     );
     final picker = AssetPicker<AssetEntity, AssetPathEntity, _VideoGrid>(
         key: key, builder: grid, permissionRequestOption: options);
@@ -99,6 +99,13 @@ class VideoAlbumDelegate extends AssetPickerDelegate {
   }
 }
 
+// The picker package uses bodyLarge directly for the confirmation label.
+ThemeData _videoConfirmationTheme(ThemeData base) => base.copyWith(
+      textTheme: base.textTheme.copyWith(
+          bodyLarge:
+              base.textTheme.bodyLarge?.copyWith(color: MediaStyle.onAccent)),
+    );
+
 class _VideoGrid
     extends DefaultAssetPickerBuilderDelegate<DefaultAssetPickerProvider>
     with EmbeddedAlbumGridPresentation {
@@ -116,6 +123,9 @@ class _VideoGrid
   final bool usePlatformPlayer;
   @override
   bool get embeddedAlbum => embedded && !usePlatformPlayer;
+
+  @override
+  late final ThemeData theme = _videoConfirmationTheme(super.theme);
 
   @override
   Widget selectIndicator(BuildContext context, int index, AssetEntity asset) {
@@ -174,7 +184,7 @@ class _VideoGrid
       shouldAutoplayPreview: shouldAutoplayPreview,
       currentIndex: reverse ? list.length - 1 - position : position,
       previewAssets: list,
-      themeData: theme,
+      themeData: super.theme,
       shouldReversePreview: reverse,
       selectedAssets: provider.selectedAssets,
       selectorProvider: provider,
@@ -216,6 +226,14 @@ class _VideoViewer extends DefaultAssetPickerViewerBuilderDelegate<
       : super(maxAssets: 1);
 
   final bool usePlatformPlayer;
+
+  late final _confirmationTheme = _videoConfirmationTheme(super.themeData);
+
+  // The viewer uses the same text style for active and inactive buttons.
+  @override
+  ThemeData get themeData => (selectedAssets?.isNotEmpty ?? false)
+      ? _confirmationTheme
+      : super.themeData;
 
   @override
   Widget selectButton(BuildContext context) => StreamBuilder<int>(

@@ -501,10 +501,15 @@ private final class CaptureCameraController: UIImagePickerController {
         let buttons = UIStackView()
         buttons.axis = .horizontal
         buttons.distribution = .equalSpacing
-        for (label, action) in [("重拍", retake), ("使用照片", confirm)] {
+        for (label, action, primary) in [("重拍", retake, false), ("使用照片", confirm, true)] {
             let button = UIButton(type: .system)
             button.setTitle(label, for: .normal)
-            button.setTitleColor(.white, for: .normal)
+            if primary {
+                MediaControlStyle.confirmation(button)
+                button.widthAnchor.constraint(greaterThanOrEqualToConstant: 96).isActive = true
+            } else {
+                button.setTitleColor(.white, for: .normal)
+            }
             button.addAction(UIAction { [weak panel] _ in
                 panel?.removeFromSuperview()
                 action()

@@ -253,6 +253,10 @@ void main() {
         options: const PhotoPickerOptions(embeddedInHostRoute: true));
     await tester.pumpAndSettle();
     final done = find.byKey(const Key('preview-selection-done'));
+    final label = find.descendant(of: done, matching: find.byType(RichText));
+    expect(tester.widget<RichText>(label).text.style?.color, Colors.white);
+    final fill = find.descendant(of: done, matching: find.byType(Material));
+    expect(tester.widget<Material>(fill).color, const Color(0xff02c160));
     final initialBounds = tester.getRect(done);
     await tester.tap(done);
     await tester.pump();

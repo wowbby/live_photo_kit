@@ -25,3 +25,12 @@ artifacts/ios-native-tests/album-video-preview-tests
 xcrun swiftc ios/Classes/CurrentAlbumImageExport.swift ios/NativeTests/CurrentAlbumImageTests.swift \
   -o artifacts/ios-native-tests/current-album-image-tests
 artifacts/ios-native-tests/current-album-image-tests
+
+# UIKit checks run when the caller supplies a booted iOS simulator.
+if [ -n "${IOS_SIMULATOR_UDID:-}" ]; then
+  sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)
+  xcrun --sdk iphonesimulator swiftc -sdk "$sdk" -target "$(uname -m)-apple-ios15.0-simulator" \
+    ios/Classes/StandaloneVideo.swift ios/Classes/CaptureCameraControls.swift ios/Classes/VideoCaptureController.swift \
+    ios/NativeTests/MediaControlStyleTests.swift -o artifacts/ios-native-tests/control-style-tests
+  xcrun simctl spawn "$IOS_SIMULATOR_UDID" "$PWD/artifacts/ios-native-tests/control-style-tests"
+fi

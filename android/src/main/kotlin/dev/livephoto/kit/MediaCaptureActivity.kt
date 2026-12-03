@@ -124,7 +124,6 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
         val label = intent.getStringExtra("confirmText") ?: "使用"
         confirm = action(label, label) { if (reviewing) deliverVideo() }.apply {
             textSize = 16f
-            setTextColor(MediaControls.onAccent)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             maxWidth = resources.displayMetrics.widthPixels - dp(48)
@@ -321,8 +320,7 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
         for (i in 0 until zoom.childCount) {
             val button = zoom.getChildAt(i) as TextView
             button.isSelected = button.tag == index
-            button.setTextColor(if (button.isSelected) Color.BLACK else Color.WHITE)
-            button.background = MediaControls.actionBackground(this, if (button.isSelected) Color.WHITE else Color.TRANSPARENT, 24)
+            button.background = MediaControls.actionBackground(this, if (button.isSelected) MediaControls.accent else Color.TRANSPARENT, 24)
         }
     }
 

@@ -71,6 +71,11 @@ void main() {
       await tester.pumpAndSettle();
       await tester.ensureVisible(find.text('1:1'));
       expect(find.text('1:1').hitTestable(), findsOneWidget);
+      final ratioLabel = tester.widget<RichText>(find.descendant(
+          of: find.text('1:1'), matching: find.byType(RichText)));
+      expect(ratioLabel.text.style?.color, const Color(0xff02c160));
+      expect(tester.widget<IconButton>(control('crop')).color,
+          const Color(0xff02c160));
       expect(control('reset'), findsOneWidget);
       expect(control('apply').hitTestable(), findsOneWidget);
       expect(tester.takeException(), isNull);
