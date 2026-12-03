@@ -26,6 +26,14 @@ class PhotoThumbnail extends StatelessWidget {
   final BoxFit fit;
   final Color backgroundColor;
 
+  // The system gallery owns the grid pixels on HarmonyOS. Decode a small
+  // cover before handing its viewport to the Flutter preview.
+  static ImageProvider _previewCover(String path) =>
+      _ViewportFileImage(File(path), 512, 512, false);
+
+  static Future<void> precachePreviewCover(BuildContext context, String path) =>
+      precacheImage(_previewCover(path), context, onError: (_, __) {});
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
         builder: (context, constraints) {
@@ -45,11 +53,16 @@ class PhotoThumbnail extends StatelessWidget {
           // larger preview request, so gaplessPlayback alone cannot cover the
           // first frame of a newly mounted preview. Reuse only cached pixels;
           // never start another album request or show an original over an edit.
-          final albumCover = constraints.hasBoundedWidth &&
-                  constraints.hasBoundedHeight &&
-                  selected.displayedCopy == null
-              ? _cachedAlbumCover()
-              : null;
+          final fileCover = path == null ? null : _previewCover(path);
+          final prepared = fileCover != null &&
+              PaintingBinding.instance.imageCache.containsKey(fileCover);
+          final albumCover = prepared
+              ? fileCover
+              : constraints.hasBoundedWidth &&
+                      constraints.hasBoundedHeight &&
+                      selected.displayedCopy == null
+                  ? _cachedAlbumCover()
+                  : null;
           Widget pendingCover() => Image(
                 image: albumCover!,
                 fit: fit,

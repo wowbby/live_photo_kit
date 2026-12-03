@@ -138,7 +138,7 @@ void main() {
   }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   for (final embedded in [true, false]) {
     testWidgets(
-        'Android keeps the existing route and grid animation ($embedded)',
+        'Android host routes and grids share the embedded presentation ($embedded)',
         (tester) async {
       const channel = MethodChannel('com.fluttercandies/photo_manager');
       final messenger = tester.binding.defaultBinaryMessenger;
@@ -162,8 +162,10 @@ void main() {
           as DefaultAssetPickerBuilderDelegate);
       expect(ModalRoute.of(context)!.transitionDuration,
           embedded ? Duration.zero : const Duration(milliseconds: 250));
-      expect(grid.switchingPathDuration, const Duration(milliseconds: 300));
-      expect((grid as EmbeddedAlbumGridPresentation).embeddedAlbum, isFalse);
+      expect(grid.switchingPathDuration,
+          embedded ? Duration.zero : const Duration(milliseconds: 300));
+      expect((grid as EmbeddedAlbumGridPresentation).embeddedAlbum, embedded);
+      expect(grid.effectiveShouldRevertGrid(context), embedded);
       Navigator.of(context).pop();
       await tester.pumpAndSettle();
       expect(await result, isNull);

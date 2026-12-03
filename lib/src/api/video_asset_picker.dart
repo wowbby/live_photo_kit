@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:wechat_assets_picker/wechat_assets_picker.dart';
 
@@ -117,12 +118,20 @@ class _VideoGrid
       required super.shouldAutoplayPreview,
       required super.initialPermission,
       required super.selectPredicate,
-      required super.pickerTheme});
+      required super.pickerTheme})
+      : super(
+          shouldRevertGrid:
+              embedded && defaultTargetPlatform == TargetPlatform.android
+                  ? true
+                  : null,
+          pathNameBuilder:
+              embedded ? (album) => album.isAll ? '最近项目' : album.name : null,
+        );
 
   final bool embedded;
   final bool usePlatformPlayer;
   @override
-  bool get embeddedAlbum => embedded && !usePlatformPlayer;
+  bool get embeddedAlbum => embedded;
 
   @override
   late final ThemeData theme = _videoConfirmationTheme(super.theme);

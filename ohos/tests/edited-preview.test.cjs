@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const ts = require('typescript');
 
-function createPicker(t, maximum, initialUris, requestGrant, requestId, editable = false, mediaType = 'image') {
+function createPicker(t, maximum, initialUris, requestGrant, requestId, editable = false, mediaType = 'image', limits = []) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ohos-edited-preview-'));
   t.after(() => fs.rmSync(root, {recursive:true,force:true}));
   const source = fs.readFileSync('ohos/src/main/ets/media/EmbeddedPhotoPicker.ets','utf8').split('\n@Builder')[0];
@@ -52,7 +52,7 @@ function createPicker(t, maximum, initialUris, requestGrant, requestId, editable
   const sessions=sessionModule.exports.PhotoSourceSession;
   if (requestId) sessions.begin(requestId,'album',mediaType,maximum);
   const view=new module.exports.EmbeddedPhotoPickerFactory(()=>({filesDir:root}),{},uri=>authorized.push(uri))
-    .create({},3,new Map([['maxAssets',maximum],['albumMode', mediaType === 'video' ? 'videoOnly' : 'photoOnly'],['selectedUris',initialUris],['selectionRequestId',requestId],['editableAlbum',editable]]));
+    .create({},3,new Map([['maxAssets',maximum],['albumMode', mediaType === 'video' ? 'videoOnly' : 'photoOnly'],['selectedUris',initialUris],['selectionRequestId',requestId],['editableAlbum',editable], ...limits]));
   view.controllerReady();
   t.after(() => view.dispose());
   return {root, view, replacements, authorized, sessions};
@@ -208,13 +208,80 @@ test('checkbox grant inside a single-item browser identifies the current item wi
   assert.equal((await invoke(view, 'getState')).get('uri'), null);
 });
 
-test('duration metadata requires the selection grant for the current video visit', async t => {
+test('duration verification requires an active grant even for a restored checkbox', async t => {
   const uri = 'file://media/Photo/17';
   const {view,sessions} = createPicker(t, 1, [uri], undefined, 'video-1', false, 'video');
-  const inspect = () => invoke(view, 'selectedVideoDurationMs', {uri});
-  await assert.rejects(inspect);
+  const check = () => invoke(view, 'checkVideoForCompletion', {uri});
+  assert.match(await check(), /重新勾选/);
   view.selected(uri);
-  assert.equal(await inspect(), 1250);
+  assert.equal(await check(), null);
   sessions.end('video-1');
-  await assert.rejects(inspect);
+  assert.match(await check(), /重新勾选/);
+});
+
+function boundedVideoPicker(t) {
+  const {view,sessions} = createPicker(t, 1, [], undefined, 'video-qa', false, 'video',
+    [['minVideoSeconds',2],['maxVideoSeconds',4]]);
+  const replies = [], events = [];
+  view.readVideoDurationMs = uri => new Promise(resolve => replies.push({uri,resolve}));
+  view.channel.invokeMethod = (name,event) => { if(name==='selectionChanged') events.push(event); };
+  const last = () => events.at(-1);
+  const resolve = async (index, ms) => {
+    replies[index].resolve(ms);
+    await new Promise(done=>setImmediate(done));
+  };
+  return {view, replies, last, resolve, accepts: uri=>sessions.acceptsAlbum('video-qa',[uri])};
+}
+
+test('rejected grid and preview selections are unchecked; system echoes cannot change the previous grant', async t => {
+  const {view,last,resolve,replies,accepts} = boundedVideoPicker(t);
+  const good='file://media/Photo/11', short='file://media/Photo/12', long='file://media/Photo/13';
+  view.selected(short);
+  assert.equal(last().get('checkingVideo'),true);
+  assert.equal(accepts(short),false);
+  await resolve(0,1499);
+  assert.match(last().get('message'),/不能少于 2 秒/);
+  assert.deepEqual(Array.from(view.controller.lastData[1]),[]);
+  view.deselected(short); // system echo from the rollback
+  assert.match(last().get('message'),/不能少于/);
+  view.selected(good);
+  await resolve(1,1500); // rounds to the inclusive minimum
+  assert.equal(accepts(good),true);
+  view.enterBrowser();view.selected(long);view.deselected(good);
+  await resolve(2,4500);
+  assert.match(last().get('message'),/不能超过 4 秒/);
+  assert.deepEqual(Array.from(last().get('uris')),[good]);
+  assert.deepEqual(Array.from(view.controller.lastData[1]),[good]);
+  view.deselected(long);view.selected(good);
+  assert.equal(replies.length,3);
+  assert.equal(accepts(long),false);assert.equal(accepts(good),true);
+});
+
+test('out-of-order and cancelled metadata reads do not reselect a rejected video', async t => {
+  const {view,last,resolve,accepts} = boundedVideoPicker(t);
+  const first='file://media/Photo/21', next='file://media/Photo/22';
+  view.selected(first);view.selected(next);
+  await resolve(1,4499); // rounds to the inclusive maximum
+  await resolve(0,9999);
+  assert.deepEqual(Array.from(last().get('uris')),[next]);
+  assert.equal(accepts(first),false);assert.equal(accepts(next),true);
+  view.deselected(next);
+  view.selected(first);view.deselected(first);
+  await resolve(2,3000);
+  assert.deepEqual(Array.from(last().get('uris')),[]);
+  assert.equal(accepts(first),false);
+});
+
+test('confirmation re-reads the file, clears the expired grant and allows immediate reselection', async t => {
+  const {view,last,resolve,accepts}=boundedVideoPicker(t);
+  const uri='file://media/Photo/31';
+  view.selected(uri);await resolve(0,3000);
+  const check=invoke(view,'checkVideoForCompletion',{uri});
+  await resolve(1,5000);
+  assert.match(await check,/不能超过/);assert.equal(accepts(uri),false);
+  assert.deepEqual(Array.from(last().get('uris')),[]);
+  view.selected(uri);await resolve(2,4000);
+  const accepted=invoke(view,'checkVideoForCompletion',{uri});
+  await resolve(3,4000);
+  assert.equal(await accepted,null);assert.equal(accepts(uri),true);
 });

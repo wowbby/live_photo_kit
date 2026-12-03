@@ -25,7 +25,7 @@ class _Album {
   Future<void> open(
     WidgetTester tester, {
     bool video = false,
-    Future<int> Function(String)? duration,
+    Future<String?> Function(String)? duration,
     Future<void> Function(List<SelectedAsset>)? confirm,
   }) async {
     final messenger = tester.binding.defaultBinaryMessenger;
@@ -36,7 +36,7 @@ class _Album {
             'live_photo_kit/photo_picker/${call.arguments['id']}');
         messenger.setMockMethodCallHandler(channel, (request) async {
           calls.add(request);
-          if (request.method == 'selectedVideoDurationMs') {
+          if (request.method == 'checkVideoForCompletion') {
             return await duration!(request.arguments['uri'] as String);
           }
           return request.method == 'getState'
@@ -151,46 +151,67 @@ void main() {
     expect(tester.widget<TextButton>(edit).onPressed, isNotNull);
     expect(find.text('勾选这张照片后可编辑'), findsNothing);
   });
-  testWidgets('a stale duration reply cannot reject the replacement selection',
+  testWidgets('bounded video toolbar follows the validated native selection',
       (tester) async {
     final album = _Album();
-    final stale = Completer<int>(), fresh = Completer<int>();
-    var confirmed = false;
+    final delivered = <String>[];
     await album.open(tester,
         video: true,
-        duration: (id) => id == uri ? stale.future : fresh.future,
-        confirm: (items) async {
-          confirmed = items.single.id == other;
+        duration: (_) async => null,
+        confirm: (items) async => delivered.add(items.single.id));
+    final complete = find.byKey(const Key('album-complete'));
+    final preview = find.byKey(const Key('album-preview'));
+    Future<void> selection(List<String> ids,
+            {bool pending = false, String message = ''}) =>
+        album.emit(tester, 'selectionChanged',
+            {'uris': ids, 'checkingVideo': pending, 'message': message});
+    await selection([uri], pending: true);
+    expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+    expect(tester.widget<TextButton>(preview).onPressed, isNull);
+    await selection([uri], message: '视频时长不能少于 1 秒，请重新选择。');
+    expect(find.textContaining('不能少于'), findsOneWidget);
+    expect(find.text('预览 (1)'), findsOneWidget);
+    await selection([]);
+    await album
+        .emit(tester, 'browserChanged', {'inPreview': true, 'uri': other});
+    await selection([], message: '视频时长不能超过 10 秒，请重新选择。');
+    expect(find.textContaining('不能超过'), findsOneWidget);
+    expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+    expect(tester.widget<TextButton>(preview).onPressed, isNull);
+    await selection([other]);
+    await tester.tap(complete);
+    await tester.pumpAndSettle();
+    expect(delivered, [other]);
+  });
+
+  testWidgets(
+      'a video changing at confirmation can be reselected without closing the album',
+      (tester) async {
+    final album = _Album();
+    final check = Completer<String?>();
+    var deliveries = 0;
+    await album.open(tester,
+        video: true,
+        duration: (id) async => id == uri ? check.future : null,
+        confirm: (_) async {
+          deliveries++;
         });
+    final complete = find.byKey(const Key('album-complete'));
+    await tester.tap(complete);
+    await tester.pump();
+    const message = '视频时长不能超过 10 秒，请重新选择。';
+    await album.emit(
+        tester, 'selectionChanged', {'uris': <String>[], 'message': message});
+    check.complete(message);
+    await tester.pumpAndSettle();
+    expect(deliveries, 0);
+    expect(find.text(message), findsOneWidget);
+    expect(tester.widget<FilledButton>(complete).onPressed, isNull);
     await album.emit(tester, 'selectionChanged', {
       'uris': [other]
     });
-    stale.complete(11500);
-    fresh.complete(10499); // 10.499s rounds down to the inclusive upper bound.
-    await tester.pump();
-    expect(find.textContaining('不能超过'), findsNothing);
-    await tester.tap(find.text('确认'));
+    await tester.tap(complete);
     await tester.pumpAndSettle();
-    expect(confirmed, isTrue);
-    expect(album.calls.where((c) => c.method == 'selectedVideoDurationMs'),
-        hasLength(2));
+    expect(deliveries, 1);
   });
-
-  for (final tooLong in [false, true]) {
-    testWidgets(
-        'rejecting an out-of-range duration keeps the picker open (tooLong=$tooLong)',
-        (tester) async {
-      final album = _Album();
-      await album.open(tester,
-          video: true,
-          duration: (_) async => tooLong ? 10500 : 499,
-          confirm: (_) async => fail('Should reject before delivery'));
-      final error = find.textContaining(tooLong ? '不能超过' : '不能少于');
-      expect(error, findsOneWidget);
-      await tester.tap(find.text('确认'));
-      await tester.pumpAndSettle();
-      expect(error, findsOneWidget);
-      expect(find.text('预览 (1)'), findsOneWidget);
-    });
-  }
 }

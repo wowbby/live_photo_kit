@@ -39,6 +39,10 @@ class EditableAssetPickerDelegate
         _selectionOrder = initialSelection.map((a) => a.id).toList(),
         super(
           pickerTheme: MediaStyle.theme,
+          shouldRevertGrid: bridge.options.embeddedInHostRoute &&
+                  defaultTargetPlatform == TargetPlatform.android
+              ? true
+              : null,
           pathNameBuilder: (album) => album.isAll ? '最近项目' : album.name,
           textDelegate: const _CompletionTextDelegate(),
           enableLivePhoto: true,

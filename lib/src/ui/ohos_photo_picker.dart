@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/material.dart';
 
 import 'package:flutter/services.dart';
@@ -7,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../media/media_bridge.dart';
 import '../api/photo_picker_options.dart';
 import 'photo_preview_screen.dart';
+import 'photo_thumbnail.dart';
 import 'picker_route_completion.dart';
 import '../media/photo_preparation.dart';
 import 'captured_photo_strip.dart';
@@ -62,6 +64,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   MethodChannel? _channel;
   bool _ready = false;
   bool _viewing = false;
+  bool _warmingPreview = false;
   bool _completing = false;
   bool _capturing = false;
   final _completion = PickerRouteCompletion<List<SelectedAsset>>();
@@ -69,7 +72,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   bool _inNativePreview = false;
   String _albumName = '最近项目';
   bool _choosingAlbum = false;
-  final _durationChecks = <String, Future<String?>>{};
+  bool _checkingVideo = false;
   bool _clearedSelection = false;
   int _nativeRevision = 0;
   Future<void> _nativeUpdates = Future.value();
@@ -79,10 +82,13 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   List<SelectedAsset> get _selection =>
       _ids.map((id) => _versions[id]!).toList(growable: false);
 
-  String? get _unselectedCurrent =>
-      _ids.isEmpty && !_clearedSelection && _inNativePreview
-          ? _currentUri
-          : null;
+  String? get _unselectedCurrent => _ids.isEmpty &&
+          !_clearedSelection &&
+          _inNativePreview &&
+          !(widget.referencesOnly &&
+              widget.bridge.options.albumMode == PhotoMediaMode.videoOnly)
+      ? _currentUri
+      : null;
 
   SelectedAsset _asset(String uri) => _versions.putIfAbsent(uri, () {
         final parsed = Uri.tryParse(uri);
@@ -157,7 +163,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
       final route = ModalRoute.of(context);
       final visible = _foreground &&
           !_closing &&
-          !_viewing &&
+          (!_viewing || _warmingPreview) &&
           !_capturing &&
           (route?.isCurrent ?? true) &&
           (_routeAnimation == null || _routeAnimation!.isCompleted) &&
@@ -171,7 +177,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
         'width': box.size.width * scale,
         'height': box.size.height * scale,
         'visible': visible,
-        'interactive': !_completing,
+        'interactive': !_completing && !_viewing,
       };
       if (_lastViewport != null &&
           viewport.entries
@@ -223,6 +229,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
         setState(() {
           _ready = _ready || state['ready'] == true;
           if (revision == _nativeRevision) {
+            _checkingVideo = state['checkingVideo'] == true;
             _inNativePreview = state['inPreview'] == true;
             _currentUri = state['uri'] as String?;
             _albumName = state['albumName'] as String? ?? _albumName;
@@ -267,42 +274,12 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
       _ids = ids;
       _notice = null;
     });
-    _durationChecks.removeWhere((uri, _) => !ids.contains(uri));
-    if (_validateVideoDuration) {
-      for (final uri in ids) {
-        final check = _checkDuration(uri);
-        unawaited(check.then((message) {
-          if (mounted &&
-              identical(_durationChecks[uri], check) &&
-              message != null) {
-            setState(() => _notice = message);
-          }
-        }));
-      }
-    }
     _updatePreloads();
   }
 
   bool get _validateVideoDuration =>
       widget.bridge.options.albumMode == PhotoMediaMode.videoOnly &&
       (widget.minDurationSeconds != null || widget.maxDurationSeconds != null);
-
-  Future<String?> _checkDuration(String uri) =>
-      _durationChecks.putIfAbsent(uri, () async {
-        try {
-          final ms = await _channel!
-              .invokeMethod<int>('selectedVideoDurationMs', {'uri': uri});
-          if (ms == null || ms < 0) return '无法读取视频时长，请重新选择。';
-          final seconds = (ms / 1000).round();
-          final min = widget.minDurationSeconds,
-              max = widget.maxDurationSeconds;
-          if (min != null && seconds < min) return '视频时长不能少于 $min 秒，请重新选择。';
-          if (max != null && seconds > max) return '视频时长不能超过 $max 秒，请重新选择。';
-          return null;
-        } on PlatformException {
-          return '无法读取视频时长，请重新选择。';
-        }
-      });
 
   void _updatePreloads() {
     if (!mounted || widget.referencesOnly) return;
@@ -331,8 +308,16 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
     try {
       switch (call.method) {
         case 'selectionChanged':
-          if (!_viewing && !_capturing && !_completing) {
-            _setSelection((args as Map)['uris']);
+          final selection = args as Map;
+          if (!_viewing &&
+              !_capturing &&
+              (!_completing || _validateVideoDuration)) {
+            _setSelection(selection['uris']);
+            setState(() {
+              _checkingVideo = selection['checkingVideo'] == true;
+              final message = selection['message'];
+              if (message is String && message.isNotEmpty) _notice = message;
+            });
             await _queueNativeUpdate(syncSelection: false);
           }
           break;
@@ -443,6 +428,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
     var index = candidates.indexWhere((asset) => asset.id == current);
     setState(() {
       _viewing = true;
+      _warmingPreview = true;
       _notice = null;
     });
     _updatePreloads();
@@ -468,20 +454,26 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
           return;
         }
       }
-      unawaited(widget.bridge
-          .inspect(candidates[index < 0 ? 0 : index].id)
-          .then<void>((_) {}, onError: (Object _, StackTrace __) {}));
-      // Hide the native sibling before pushing a Flutter page, otherwise it
-      // would cover the preview, editor and their dialogs.
+      final first = candidates[index < 0 ? 0 : index];
+      final media = await widget.bridge.inspect(first.id);
+      if (!mounted || _closing || !_foreground) return;
+      final path = first.displayedCopy?.path ??
+          first.capture?.stillPath ??
+          first.previewPath ??
+          media.stillPath;
+      if (path != null && path.isNotEmpty) {
+        await PhotoThumbnail.precachePreviewCover(context, path);
+      }
+      if (!mounted || _closing || !_foreground) return;
+      _warmingPreview = false;
       await _updateViewport();
-      if (!mounted) return;
-      final result = await Navigator.of(context).push<List<SelectedAsset>>(
-        MaterialPageRoute(
-          builder: (previewContext) => PhotoPreviewScreen(
+      if (!mounted || _closing || !_foreground) return;
+      Widget preview(BuildContext previewContext) => PhotoPreviewScreen(
             bridge: widget.bridge,
             completionLabel: widget.completionLabel,
             assets: candidates,
             initialIndex: index < 0 ? 0 : index,
+            initialInspection: SynchronousFuture(media),
             initialSelection: _selection,
             maxSelection: widget.maxAssets,
             editOnEntry: edit,
@@ -500,9 +492,16 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                 Navigator.of(previewContext).pop(selection);
               }
             },
-          ),
-        ),
-      );
+          );
+      // The system grid is a native overlay. Once it hides, sliding the
+      // Flutter page in would expose the empty area underneath it.
+      final route = widget.bridge.options.embeddedInHostRoute
+          ? PageRouteBuilder<List<SelectedAsset>>(
+              transitionDuration: Duration.zero,
+              reverseTransitionDuration: Duration.zero,
+              pageBuilder: (context, _, __) => preview(context))
+          : MaterialPageRoute<List<SelectedAsset>>(builder: preview);
+      final result = await Navigator.of(context).push(route);
       if (!mounted) return;
       if (result != null) {
         _markClosing();
@@ -514,7 +513,10 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
       _showError(error);
     } finally {
       if (mounted && !_closing) {
-        setState(() => _viewing = false);
+        setState(() {
+          _warmingPreview = false;
+          _viewing = false;
+        });
         _updatePreloads();
         _scheduleViewport();
       }
@@ -588,10 +590,10 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
       }
       if (_validateVideoDuration) {
         for (final asset in selected) {
-          final message = await _checkDuration(asset.id);
+          final message = await _channel!.invokeMethod<String>(
+              'checkVideoForCompletion', {'uri': asset.id});
           if (!mounted || _closing) return;
           if (message != null) {
-            _durationChecks.remove(asset.id);
             setState(() => _notice = message);
             return;
           }
@@ -660,7 +662,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
     _completion.observe(context);
     _scheduleViewport();
     final available = _ready && !_viewing && !_capturing && !_completing;
-    final enabled = available && _ids.isNotEmpty;
+    final enabled = available && !_checkingVideo && _ids.isNotEmpty;
     final current = _unselectedCurrent;
     final editCandidates =
         _selection.where((a) => !_inNativePreview || a.id == _currentUri);
@@ -725,6 +727,10 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                           !widget.referencesOnly)
                         'editableAlbum': true,
                       'maxAssets': widget.maxAssets,
+                      if (widget.minDurationSeconds != null)
+                        'minVideoSeconds': widget.minDurationSeconds!,
+                      if (widget.maxDurationSeconds != null)
+                        'maxVideoSeconds': widget.maxDurationSeconds!,
                       'albumMode': widget.bridge.options.albumMode.name,
                       if (widget.bridge.options.maxVideoBytes != null)
                         'maxVideoBytes': widget.bridge.options.maxVideoBytes,
@@ -853,7 +859,9 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
             ]),
       confirm: FilledButton(
           key: const Key('album-complete'),
-          onPressed: available && (_ids.isNotEmpty || current != null)
+          onPressed: available &&
+                  !_checkingVideo &&
+                  (_ids.isNotEmpty || current != null)
               ? _complete
               : null,
           style: _completing ? MediaStyle.submitting : MediaStyle.primary,

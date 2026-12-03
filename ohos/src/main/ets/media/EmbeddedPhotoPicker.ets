@@ -111,6 +111,10 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
   private maximum: number;
   private uris: string[];
   private inPreview: boolean = false;
+  private minVideoSeconds: number = 0;
+  private maxVideoSeconds: number = 0;
+  private pendingVideo: string | null = null;
+  private videoRevision: number = 0;
   private browserUri: string | null = null;
   private ready: boolean = false;
   private disposed: boolean = false;
@@ -137,6 +141,10 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
       this.authorizePickedUri = (uri: string): void => { this.visit?.register(uri, editable); };
     } else {
       this.authorizePickedUri = authorizePickedUri;
+    }
+    if (this.visit && mode === 'videoOnly' && maximum === 1) {
+      this.minVideoSeconds = Number(parameters.get('minVideoSeconds')) || 0;
+      this.maxVideoSeconds = Number(parameters.get('maxVideoSeconds')) || 0;
     }
     const images = mode !== 'videoOnly';
     const videos = mode === 'videoOnly' || mode === 'photoAndVideo';
@@ -234,6 +242,12 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
           if (!Number.isInteger(count) || count < 0 || count > this.maximum) throw new Error('拍摄照片数量无效。');
           const uris = checkedUris(call.argument('uris') as Object, this.maximum);
           if (uris.length + count > this.maximum) throw new Error('照片总数超过选择上限。');
+          // For bounded H5 videos the system callback owns the live selection.
+          // A Flutter ready/sync acknowledgement must not overwrite a newer tap.
+          if (this.minVideoSeconds > 0 || this.maxVideoSeconds > 0) {
+            result.success(null);
+            break;
+          }
           this.externalCount = count;
           this.uris = uris;
           // This synchronizes checkboxes only. It never grants read access.
@@ -260,10 +274,12 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
           this.controller.setPhotoBrowserItem(this.uris[0], PhotoBrowserRange.SELECTED_ONLY);
           result.success(null);
           break;
-        case 'selectedVideoDurationMs':
-          this.selectedVideoDurationMs(call.argument('uri') as string).then((duration: number) =>
-            result.success(duration)).catch((error: Error) => result.error('video_duration_failed', error.message, null));
+        case 'checkVideoForCompletion': {
+          const uri = call.argument('uri') as string;
+          this.checkVideoForCompletion(uri).then((message: string | null) => result.success(message))
+            .catch(() => result.error('invalid_video', '视频无法读取，请重新选择。', null));
           break;
+        }
         case 'exitPreview':
           if (this.ready) this.controller.exitPhotoBrowser();
           result.success(null);
@@ -331,9 +347,7 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     ]));
   }
 
-  private async selectedVideoDurationMs(uri: string): Promise<number> {
-    checkedUris([uri], 1);
-    if (!this.isActiveOverlay() || !this.visit?.hasVideoGrant(uri)) throw new Error('请重新勾选视频。');
+  private async readVideoDurationMs(uri: string): Promise<number> {
     const file = await fs.open(uri, fs.OpenMode.READ_ONLY);
     let extractor: media.AVMetadataExtractor | undefined;
     try {
@@ -344,7 +358,6 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
       if (!Number.isFinite(duration) || duration <= 0 || !(Number(info.videoWidth) > 0 && Number(info.videoHeight) > 0)) {
         throw new Error('无法读取视频时长。');
       }
-      if (!this.isActiveOverlay() || !this.visit?.hasVideoGrant(uri)) throw new Error('请重新勾选视频。');
       return Math.round(duration);
     } finally {
       try {
@@ -387,27 +400,93 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
         this.reportError(`最多选择 ${this.maximum} 张照片。`);
         return;
       }
-      this.authorizePickedUri(uri);
-      if (this.maximum === 1) {
-        this.uris = [uri];
-        this.externalCount = 0;
-      } else if (isNew) {
-        this.uris.push(uri);
+      if (this.minVideoSeconds > 0 || this.maxVideoSeconds > 0) {
+        // Restoring the system checkboxes can echo onSelect for the accepted item.
+        if (!this.isActiveOverlay() || !this.visit?.isCurrent()) return;
+        if (this.pendingVideo === uri || (!isNew && this.visit?.hasVideoGrant(uri))) return;
+        this.pendingVideo = uri;
+        const revision = ++this.videoRevision;
+        this.emitSelection();
+        this.validatePickedVideo(uri, revision).catch((error: Error) => this.reportError(error.message));
+        return;
       }
-      // Single-select browsers can omit onPhotoBrowserChanged entirely. The
-      // checkbox callback identifies the exact photo the user just selected.
-      if (this.inPreview && uri !== this.browserUri) {
-        this.browserUri = uri;
-        this.emitBrowser();
-      }
-      this.emitSelection();
+      this.commitSelection(uri);
     } catch (error) {
       this.reportError((error as BusinessError).message || '照片授权失败，请重新选择。');
     }
   }
 
+  private async durationMessage(uri: string): Promise<string | null> {
+    try {
+      const seconds = Math.round(await this.readVideoDurationMs(uri) / 1000);
+      if (this.minVideoSeconds > 0 && seconds < this.minVideoSeconds) return `视频时长不能少于 ${this.minVideoSeconds} 秒，请重新选择。`;
+      if (this.maxVideoSeconds > 0 && seconds > this.maxVideoSeconds) return `视频时长不能超过 ${this.maxVideoSeconds} 秒，请重新选择。`;
+      return null;
+    } catch (_) {
+      return '无法读取视频时长，请重新选择。';
+    }
+  }
+
+  private async validatePickedVideo(uri: string, revision: number): Promise<void> {
+    const message = await this.durationMessage(uri);
+    if (this.disposed || !this.isActiveOverlay() || revision !== this.videoRevision || !this.visit?.isCurrent()) return;
+    this.pendingVideo = null;
+    if (message !== null) {
+      this.controller.setData(DataType.SET_SELECTED_URIS, this.uris.slice());
+      this.emitSelection(message);
+      return;
+    }
+    this.commitSelection(uri);
+  }
+
+  private async checkVideoForCompletion(uri: string): Promise<string | null> {
+    if (!this.isActiveOverlay() || this.pendingVideo || !this.uris.includes(uri) || !this.visit?.hasVideoGrant(uri)) {
+      return '请重新勾选视频。';
+    }
+    const revision = this.videoRevision;
+    const message = await this.durationMessage(uri);
+    if (this.disposed || !this.isActiveOverlay() || revision !== this.videoRevision || !this.visit?.hasVideoGrant(uri)) {
+      return '请重新勾选视频。';
+    }
+    if (message !== null) {
+      this.visit?.remove(uri);
+      this.uris = [];
+      this.controller.setData(DataType.SET_SELECTED_URIS, []);
+      this.emitSelection(message);
+    }
+    return message;
+  }
+
+  private commitSelection(uri: string): void {
+    this.authorizePickedUri(uri);
+    if (this.maximum === 1) {
+      this.uris = [uri];
+      this.externalCount = 0;
+    } else if (!this.uris.includes(uri)) {
+      this.uris.push(uri);
+    }
+    // Single-select browsers can omit onPhotoBrowserChanged entirely. The
+    // checkbox callback identifies the exact photo the user just selected.
+    if (this.inPreview && uri !== this.browserUri) {
+      this.browserUri = uri;
+      this.emitBrowser();
+    }
+    this.emitSelection();
+  }
+
   deselected(uri: string): void {
     if (this.disposed) return;
+    if (this.pendingVideo === uri) {
+      ++this.videoRevision;
+      this.pendingVideo = null;
+    } else if (this.pendingVideo !== null && this.uris.includes(uri)) {
+      // The system may deselect the former single choice while replacing it.
+      // Keep its grant until the replacement actually passes validation.
+      return;
+    } else if (!this.uris.includes(uri)) {
+      // onDeselect echoed by SET_SELECTED_URIS after a rejection.
+      return;
+    }
     this.visit?.remove(uri);
     this.uris = this.uris.filter((item: string) => item !== uri);
     this.emitSelection();
@@ -416,6 +495,10 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
   deleted(items: BaseItemInfo[]): void {
     if (this.disposed) return;
     const deletedUris = items.map((item: BaseItemInfo) => item.uri);
+    if (this.pendingVideo && deletedUris.includes(this.pendingVideo)) {
+      ++this.videoRevision;
+      this.pendingVideo = null;
+    }
     for (const uri of deletedUris) {
       if (uri) this.visit?.remove(uri);
     }
@@ -466,7 +549,7 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
 
   private state(): Map<string, PickerValue> {
     return new Map<string, PickerValue>([
-      ['uris', this.uris.slice()], ['inPreview', this.inPreview],
+      ['uris', this.uris.slice()], ['checkingVideo', this.pendingVideo !== null], ['inPreview', this.inPreview],
       ['uri', this.browserUri], ['ready', this.ready],
       ['albumName', this.albumName], ['choosingAlbum', this.choosingAlbum()],
       ['viewportVisible', this.isActiveOverlay() && this.viewport.visible &&
@@ -500,8 +583,10 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     AppStorage.setOrCreate(PICKER_OVERLAY_VIEWPORT, this.viewport);
   }
 
-  private emitSelection(): void {
-    this.channel.invokeMethod('selectionChanged', new Map<string, PickerValue>([['uris', this.uris.slice()]]));
+  private emitSelection(message: string = ''): void {
+    this.channel.invokeMethod('selectionChanged', new Map<string, PickerValue>([
+      ['uris', this.uris.slice()], ['checkingVideo', this.pendingVideo !== null], ['message', message]
+    ]));
   }
 
   private emitBrowser(): void {

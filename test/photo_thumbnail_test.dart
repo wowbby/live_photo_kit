@@ -102,6 +102,28 @@ void main() {
     PaintingBinding.instance.imageCache.clearLiveImages();
   });
 
+  testWidgets(
+      'system gallery preview paints its warmed cover on the first frame',
+      (tester) async {
+    await tester.runAsync(() async {
+      const path = '/system-gallery-preview.png';
+      final small = _DelayedFile(path);
+      final full = _DelayedFile(path);
+      small.bytes.complete(await _png(const Color(0xffff0000)));
+      var current = small;
+      await IOOverrides.runZoned(() async {
+        await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+        await PhotoThumbnail.precachePreviewCover(
+            tester.element(find.byType(SizedBox).last), path);
+        current = full;
+        await tester.pumpWidget(_photo('system-uri', path));
+        expect(await _centerPixel(tester), [255, 0, 0, 255]);
+        full.bytes.complete(await _png(const Color(0xff0000ff)));
+        await tester.pumpWidget(const SizedBox());
+      }, createFile: (_) => current);
+    });
+  });
+
   for (final recognized in [false, true]) {
     testWidgets(
         'first preview paints cached grid while ${recognized ? 'file' : 'thumbnail'} waits',
