@@ -3,6 +3,8 @@ package dev.livephoto.kit
 import android.content.ContentUris
 import android.content.Context
 import android.provider.MediaStore
+import android.system.Os
+import android.system.OsConstants
 import java.io.File
 import java.io.IOException
 
@@ -10,10 +12,7 @@ import java.io.IOException
 internal fun exportCurrentAlbumImage(context: Context, assetId: String?, destination: String?): Map<String, Any> {
     val id = assetId?.toLongOrNull()?.takeIf { it > 0 } ?: throw IOException("无效的媒体标识")
     val dir = destination?.let(::File) ?: throw IOException("缺少照片目录")
-    val drafts = File(context.filesDir.canonicalFile, "exports/.photo_kit_drafts")
-    val session = dir.parentFile
-    require(dir == dir.canonicalFile && dir.isDirectory && dir.name.startsWith("album_image_") &&
-            session?.parentFile == drafts && session.name.startsWith("session_")) { "照片草稿目录无效" }
+    AlbumDraftDirectory.validate(context.filesDir, dir, AndroidDraftFileSystem)
     val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
     val columns = arrayOf(MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.MIME_TYPE)
     val (name, mime) = context.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
@@ -34,4 +33,15 @@ internal fun exportCurrentAlbumImage(context: Context, assetId: String?, destina
         output.delete()
         throw error
     }
+}
+
+private object AndroidDraftFileSystem : AlbumDraftDirectory.FileSystem {
+    override fun sameDirectory(first: File, second: File): Boolean {
+        val a = Os.stat(first.path)
+        val b = Os.stat(second.path)
+        return a.st_dev == b.st_dev && a.st_ino == b.st_ino
+    }
+
+    override fun isDirectoryWithoutFollowingLinks(directory: File): Boolean =
+        OsConstants.S_ISDIR(Os.lstat(directory.path).st_mode)
 }
