@@ -345,8 +345,9 @@ void main() {
               initialSelection: selected,
               onComplete: (items) async {
                 submitted.add(items.map((item) => item.id).toList());
-                if (submitted.length == 1)
+                if (submitted.length == 1) {
                   throw const PhotoUploadSizeExceeded();
+                }
               },
               onConfirmed: (_) => Navigator.pop(page),
             ));

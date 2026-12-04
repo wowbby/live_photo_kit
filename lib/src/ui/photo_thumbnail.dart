@@ -12,6 +12,43 @@ import 'album_grid_size.dart';
 import 'ios_album_thumbnail.dart';
 import 'media_style.dart';
 
+/// Badge for an album cell or a selected thumbnail in the preview strip.
+class PhotoMotionBadge extends StatelessWidget {
+  const PhotoMotionBadge(
+      {super.key,
+      required this.bridge,
+      required this.selected,
+      this.media,
+      required this.child});
+
+  final MediaBridge bridge;
+  final SelectedAsset selected;
+  final MediaAsset? media;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (!bridge.options.allowLivePhoto || selected.displaysStatic) {
+      return const SizedBox.shrink();
+    }
+    final entity = selected.entity;
+    if (media != null ||
+        entity == null ||
+        entity.isLivePhoto ||
+        bridge.platform != 'android' ||
+        entity.type != AssetType.image) {
+      return (media?.isMotion ?? entity?.isLivePhoto ?? false)
+          ? child
+          : const SizedBox.shrink();
+    }
+    return ValueListenableBuilder<bool?>(
+        valueListenable: bridge.albumMotionBadge(entity),
+        child: child,
+        builder: (_, marked, badge) =>
+            marked == true ? badge! : const SizedBox.shrink());
+  }
+}
+
 class PhotoThumbnail extends StatelessWidget {
   const PhotoThumbnail({
     super.key,

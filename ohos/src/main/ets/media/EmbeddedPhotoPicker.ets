@@ -134,6 +134,7 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
   private pendingVideo: string | null = null;
   private videoRevision: number = 0;
   private browserUri: string | null = null;
+  private browserMotion: boolean = false;
   private ready: boolean = false;
   private disposed: boolean = false;
   private viewport: PhotoPickerViewport = new PhotoPickerViewport();
@@ -273,6 +274,21 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
           // This synchronizes checkboxes only. It never grants read access.
           if (this.ready) this.controller.setData(DataType.SET_SELECTED_URIS, this.uris.slice());
           result.success(null);
+          break;
+        }
+        case 'setBrowserMotion': {
+          const uri = call.argument('uri') as string;
+          const enabled = call.argument('enabled') as boolean;
+          if (deviceInfo.sdkApiVersion < 23 || !this.isActiveOverlay() || !this.inPreview || !this.browserMotion ||
+              this.options.globalMovingPhotoState === photoAccessHelper.MovingPhotoBadgeStateType.MOVING_PHOTO_DISABLED ||
+              uri !== this.browserUri || typeof enabled !== 'boolean') {
+            result.success(false);
+            break;
+          }
+          const state = enabled ? photoAccessHelper.MovingPhotoBadgeStateType.MOVING_PHOTO_ENABLED
+            : photoAccessHelper.MovingPhotoBadgeStateType.MOVING_PHOTO_DISABLED;
+          this.controller.setMovingPhotoState(state).then(() => result.success(true))
+            .catch((error: BusinessError) => result.error('motion_preview_failed', error.message, null));
           break;
         }
         case 'authorizeCurrent':
@@ -489,6 +505,7 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     // checkbox callback identifies the exact photo the user just selected.
     if (this.inPreview && uri !== this.browserUri) {
       this.browserUri = uri;
+      this.browserMotion = false;
       this.emitBrowser();
     }
     this.emitSelection();
@@ -541,6 +558,7 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     this.inPreview = false;
     this.requestedBrowserUri = null;
     this.browserUri = null;
+    this.browserMotion = false;
     this.emitBrowser();
     return true;
   }
@@ -549,6 +567,8 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     if (this.disposed) return true;
     this.inPreview = true;
     this.browserUri = item.uri || null;
+    this.browserMotion = deviceInfo.sdkApiVersion >= 23 &&
+      item.photoSubType === photoAccessHelper.PhotoSubtype.MOVING_PHOTO;
     this.emitBrowser();
     return true;
   }
@@ -570,7 +590,7 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
   private state(): Map<string, PickerValue> {
     return new Map<string, PickerValue>([
       ['uris', this.uris.slice()], ['checkingVideo', this.pendingVideo !== null], ['inPreview', this.inPreview],
-      ['uri', this.browserUri], ['ready', this.ready],
+      ['uri', this.browserUri], ['browserMotion', this.browserMotion], ['ready', this.ready],
       ['albumName', this.albumName], ['choosingAlbum', this.choosingAlbum()],
       ['viewportVisible', this.isActiveOverlay() && this.viewport.visible &&
         (AppStorage.get<boolean>(PICKER_PAGE_VISIBLE) ?? true)],
@@ -614,7 +634,7 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
 
   private emitBrowser(): void {
     this.channel.invokeMethod('browserChanged', new Map<string, PickerValue>([
-      ['inPreview', this.inPreview], ['uri', this.browserUri]
+      ['inPreview', this.inPreview], ['uri', this.browserUri], ['browserMotion', this.browserMotion]
     ]));
   }
 

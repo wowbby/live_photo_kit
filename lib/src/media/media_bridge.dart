@@ -90,7 +90,29 @@ class MediaBridge {
   final _inspections = <(String, bool), MediaAsset>{};
   bool? inspectedVideoType(String id) =>
       _inspections[(id, options.allowLivePhoto)]?.isVideo;
-  Future<bool> hasAlbumMotionBadge(String id) async {
+  // Grid and preview share hints, including in-flight reads, for this file version.
+  var _albumMotionBadges = <(String, int?), ValueNotifier<bool?>>{};
+
+  ValueListenable<bool?> albumMotionBadge(AssetEntity asset) {
+    final key = (asset.id, asset.modifiedDateSecond);
+    final known = _albumMotionBadges[key];
+    if (known != null) return known;
+    final badge = _newAlbumBadge(key);
+    unawaited(_readAlbumMotionBadge(asset.id).then((marked) {
+      // A full inspection of the same version takes precedence over its header.
+      badge.value ??= marked;
+    }));
+    return badge;
+  }
+
+  ValueNotifier<bool?> _newAlbumBadge((String, int?) key) {
+    if (_albumMotionBadges.length >= 256) {
+      _albumMotionBadges.remove(_albumMotionBadges.keys.first);
+    }
+    return _albumMotionBadges[key] = ValueNotifier<bool?>(null);
+  }
+
+  Future<bool> _readAlbumMotionBadge(String id) async {
     try {
       return await _channel
               .invokeMethod<bool>('hasMotionBadge', {'assetId': id}) ??
@@ -100,22 +122,6 @@ class MediaBridge {
     } on MissingPluginException {
       return false;
     }
-  }
-
-  final _motionPhotoIds = ValueNotifier<Set<String>>({});
-  ValueListenable<Set<String>> get motionPhotoIds => _motionPhotoIds;
-
-  void _recordMotionType(MediaAsset media) {
-    final wasMotion = _motionPhotoIds.value.contains(media.assetId);
-    if (wasMotion == media.isMotion) return;
-    final updated = Set<String>.of(_motionPhotoIds.value);
-    if (media.isMotion) {
-      updated.add(media.assetId);
-      if (updated.length > 128) updated.remove(updated.first);
-    } else {
-      updated.remove(media.assetId);
-    }
-    _motionPhotoIds.value = Set.unmodifiable(updated);
   }
 
   // A rejected bounded read must not poison an unbounded visit to the same asset.
@@ -171,6 +177,7 @@ class MediaBridge {
       _editDirectoryOverride = null;
       _options = const PhotoPickerOptions();
       _captures.clear();
+      _albumMotionBadges = {};
       _currentImages.close();
       _currentImages = CurrentAlbumImageReads(_exportAlbumImage);
       originalSelected = false;
@@ -508,6 +515,7 @@ class MediaBridge {
           maxAssets);
     } finally {
       _pickerOpen = false;
+      _albumMotionBadges = {};
     }
   }
 
@@ -832,6 +840,7 @@ class MediaBridge {
     final otherModeRead =
         _pendingInspections[(id, maxVideoBytes, !cacheKey.$2)];
     final cached = _inspections[cacheKey];
+    final badgeSession = _albumMotionBadges;
     late final Future<MediaAsset> request;
     request = () async {
       try {
@@ -870,8 +879,15 @@ class MediaBridge {
         final media = MediaAsset.fromMap(result);
         if (platform == 'android' &&
             cacheKey.$2 &&
-            identical(_pendingInspections[key], request)) {
-          _recordMotionType(media);
+            identical(_pendingInspections[key], request) &&
+            identical(badgeSession, _albumMotionBadges)) {
+          final modified = media.metadata['dateModifiedSeconds'];
+          if (modified is int && !media.isVideo) {
+            final version = (media.assetId, modified);
+            final badge =
+                _albumMotionBadges[version] ?? _newAlbumBadge(version);
+            badge.value = media.isMotion;
+          }
         }
         if (identical(_pendingInspections[key], request) &&
             (_preloadActive != id || media.canExportOriginals)) {

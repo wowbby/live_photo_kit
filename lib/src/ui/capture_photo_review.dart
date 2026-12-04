@@ -79,18 +79,13 @@ Future<List<SelectedAsset>?> captureAndReviewPhotos(BuildContext context,
               completionLabel: completionLabel,
               initialNotice: notices.isEmpty ? null : notices.join('；'),
               // Keep edits/selection private until Complete succeeds.
-              onEdited: !bridge.options.allowEditing
-                  ? null
-                  : (asset) {
-                      for (final path in [
-                        asset.edit?.path,
-                        asset.staticCopy?.path
-                      ]) {
-                        if (path != null && !previousEdits.contains(path)) {
-                          editedPaths.add(path);
-                        }
-                      }
-                    },
+              onEdited: (asset) {
+                for (final path in [asset.edit?.path, asset.staticCopy?.path]) {
+                  if (path != null && !previousEdits.contains(path)) {
+                    editedPaths.add(path);
+                  }
+                }
+              },
               onComplete: (selection) async {
                 final operation = onConfirm?.call(selection);
                 confirming = operation;

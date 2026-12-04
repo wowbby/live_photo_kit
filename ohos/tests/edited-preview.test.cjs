@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const {test} = require('node:test');
 const ts = require('typescript');
 
-function createPicker(t, maximum, initialUris, requestGrant, requestId, editable = false, mediaType = 'image', limits = []) {
+function createPicker(t, maximum, initialUris, requestGrant, requestId, editable = false, mediaType = 'image', limits = [], sdkApiVersion = 17) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ohos-edited-preview-'));
   t.after(() => fs.rmSync(root, {recursive:true,force:true}));
   const source = fs.readFileSync('ohos/src/main/ets/media/EmbeddedPhotoPicker.ets','utf8').split('\n@Builder')[0];
@@ -17,6 +17,7 @@ function createPicker(t, maximum, initialUris, requestGrant, requestId, editable
     setData(type, value){ this.lastData = [type, value]; }
     setPhotoBrowserItem(uri, range){ this.lastBrowser = [uri, range]; }
     setPhotoBrowserUIElementVisibility(){}
+    async setMovingPhotoState(state){ this.motionState = state; }
     replacePhotoPickerPreview(uri,path,cb){replacements.push(path);cb(null);}
   }, PickerColorMode:{DARK:2}, PhotoBrowserUIElement:{BACK_BUTTON:1},
     PhotoBrowserRange:{SELECTED_ONLY:1}, SelectMode:{SINGLE_SELECT:0,MULTI_SELECT:1}, DataType:{SET_SELECTED_URIS:'set', SET_ALBUM_URI:'album'} };
@@ -43,8 +44,9 @@ function createPicker(t, maximum, initialUris, requestGrant, requestId, editable
     if (id.endsWith('PhotoPickerComponent')) return picker;
     if (id.endsWith('AlbumPickerComponent')) return {AlbumPickerOptions:class {}};
     if (id.endsWith('multimedia.media')) return {default:{createAVMetadataExtractor: async () => ({fetchMetadata:async()=>({duration:'1250', videoWidth:'100', videoHeight:'100'}),release:async()=>{}})}};
-    if (id.endsWith('deviceInfo')) return {default:{sdkApiVersion:17}};
-    if (id.endsWith('photoAccessHelper')) return {default:{PhotoViewMIMETypes:{IMAGE_TYPE:1},
+    if (id.endsWith('deviceInfo')) return {default:{sdkApiVersion}};
+    if (id.endsWith('photoAccessHelper')) return {default:{PhotoViewMIMETypes:{IMAGE_TYPE:1}, FilterOperator:{LESS_THAN_OR_EQUAL_TO:0},
+      PhotoSubtype:{MOVING_PHOTO:3}, GridLevel:{SPACIOUS:1}, MovingPhotoBadgeStateType:{MOVING_PHOTO_ENABLED:1, MOVING_PHOTO_DISABLED:2},
       getPhotoAccessHelper: () => ({requestPhotoUrisReadPermission: requestGrant, release: async () => {}})}};
     if (id.endsWith('file.fs')) return {default:{OpenMode:{READ_ONLY:0}, open:async()=>({fd:1}), stat:async()=>({size:120}), close:async()=>{}, lstatSync:fs.lstatSync,readTextSync:p=>fs.readFileSync(p,'utf8')}};
     return {default:{getUriFromPath:p=>p}};
@@ -57,6 +59,31 @@ function createPicker(t, maximum, initialUris, requestGrant, requestId, editable
   t.after(() => view.dispose());
   return {root, view, replacements, authorized, sessions};
 }
+
+test('native browser controls only the current moving photo on API 23+ and never grants URI access', async t => {
+  const a = 'file://media/Photo/1', b = 'file://media/Photo/2';
+  for (const [api, allowLivePhoto] of [[22, true], [23, false], [23, true]]) {
+    const {view, authorized} = createPicker(t, 3, [], undefined, undefined, false, 'image',
+      [['allowLivePhoto', allowLivePhoto]], api);
+    const setMotion = (uri, enabled) => new Promise((success, error) => view.onMethodCall({
+      method: 'setBrowserMotion', argument: key => ({uri, enabled})[key]
+    }, {success, error}));
+    view.browserChanged({uri:a, photoSubType:3});
+    assert.equal(await setMotion(b, false), false);
+    const supported = api >= 23 && allowLivePhoto;
+    assert.equal(await setMotion(a, false), supported);
+    assert.equal(view.controller.motionState, supported ? 2 : undefined);
+    if (supported) {
+      assert.equal(await setMotion(a, true), true);
+      assert.equal(view.controller.motionState, 1);
+    }
+    view.browserChanged({uri:b, photoSubType:0});
+    assert.equal(await setMotion(b, true), false);
+    view.exitBrowser();
+    assert.equal(await setMotion(a, false), false);
+    assert.deepEqual(authorized, []);
+  }
+});
 
 test('quick confirmation only registers the current URI after its explicit system grant', async t => {
   const a = 'file://media/Photo/1', b = 'file://media/Photo/2';

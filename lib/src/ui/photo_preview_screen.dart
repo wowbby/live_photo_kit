@@ -42,6 +42,9 @@ class PhotoPreviewScreen extends StatefulWidget {
   final int initialIndex;
   final Future<MediaAsset>? initialInspection;
   final ValueChanged<String>? onRemove;
+
+  /// Records draft changes (image edits or the choice to keep motion).
+  /// Read-only previews leave this unset.
   final ValueChanged<SelectedAsset>? onEdited;
   final ValueChanged<List<SelectedAsset>>? onSelectionChanged;
   final List<SelectedAsset>? initialSelection;
@@ -114,6 +117,10 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   List<SelectedAsset>? _pendingConfirmation;
   late String? _notice = widget.initialNotice;
 
+  bool get _canEdit =>
+      widget.onEdited != null && widget.bridge.options.allowEditing;
+  bool get _canToggleMotion =>
+      widget.onEdited != null && widget.bridge.options.allowLivePhoto;
   bool get _canSubmit =>
       widget.onComplete != null || widget.onConfirmed != null;
   bool get _allowsSelection => widget.onSelectionChanged != null || _canSubmit;
@@ -343,10 +350,10 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       _playing = false;
       _inlineReady = false;
       _notice = error != null
-          ? '${describeMediaError(error)}${widget.onEdited == null ? ' 点击动态照片可重试。' : ''}'
+          ? '${describeMediaError(error)}${!_canToggleMotion ? ' 点击动态照片可重试。' : ''}'
           : played
               ? null
-              : widget.onEdited == null
+              : !_canToggleMotion
                   ? '未能播放动态照片，点击可重试。'
                   : '未能播放动态照片，请关闭后重新开启动效。';
     });
@@ -374,6 +381,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
         !_routeIsCurrent ||
         !_settled ||
         !widget.autoPlayOnEntry ||
+        !widget.bridge.options.allowLivePhoto ||
         selected.displaysStatic ||
         media.assetId != selected.id ||
         !media.canPreview ||
@@ -531,7 +539,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   }
 
   void _toggleMotion() {
-    if (_navigating || widget.onEdited == null) return;
+    if (_navigating || !_canToggleMotion) return;
     _stopPlayback();
     final current = _assets[_index];
     if (current.edit != null) return;
@@ -581,7 +589,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   }
 
   Future<void> _edit() async {
-    if (_navigating || widget.onEdited == null) return;
+    if (_navigating || !_canEdit) return;
     _stopPlayback();
     final selected = _assets[_index];
     setState(() {
@@ -652,7 +660,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   }
 
   void _restoreOriginal() {
-    if (_navigating || widget.onEdited == null) return;
+    if (_navigating || !_canEdit) return;
     _stopPlayback();
     final selected = _assets[_index].withEdit(null);
     setState(() {
@@ -866,8 +874,9 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                         onPressed: busy ? null : () => _playVideo(media!),
                         icon: const Icon(Icons.play_arrow_rounded),
                       )),
-                    if (media?.isMotion == true &&
-                        (widget.onEdited != null || !selected.displaysStatic))
+                    if (widget.bridge.options.allowLivePhoto &&
+                        media?.isMotion == true &&
+                        (_canToggleMotion || !selected.displaysStatic))
                       Positioned(
                           left: 16,
                           bottom: 16,
@@ -876,7 +885,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                             borderRadius: BorderRadius.circular(24),
                             child:
                                 Row(mainAxisSize: MainAxisSize.min, children: [
-                              if (widget.onEdited != null)
+                              if (_canToggleMotion)
                                 Semantics(
                                   toggled: !selected.displaysStatic,
                                   child: TextButton.icon(
@@ -899,7 +908,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                                         : '动态'),
                                   ),
                                 ),
-                              if (widget.onEdited == null)
+                              if (!_canToggleMotion)
                                 TextButton.icon(
                                   key: const Key('preview-motion-replay'),
                                   onPressed: busy ||
@@ -952,7 +961,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                                             style: const TextStyle(
                                                 color: MediaStyle.muted,
                                                 fontSize: 12))),
-                                    if (widget.onEdited != null)
+                                    if (_canEdit)
                                       TextButton(
                                           key: const Key(
                                               'preview-restore-original'),
@@ -1066,8 +1075,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       Row(
         mainAxisSize: _allowsSelection ? MainAxisSize.min : MainAxisSize.max,
         children: [
-          if (widget.onEdited != null &&
-              !(media?.isVideo ?? selected.isKnownVideo))
+          if (_canEdit && !(media?.isVideo ?? selected.isKnownVideo))
             TextButton.icon(
                 key: const Key('preview-edit'),
                 onPressed: busy ? null : _edit,
@@ -1076,7 +1084,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                 label: const Text('编辑'))
           else if (!reviewingRecording && !_allowsSelection)
             Expanded(child: _assetName(selected)),
-          if (widget.onEdited != null && !_allowsSelection) const Spacer(),
+          if (_canEdit && !_allowsSelection) const Spacer(),
           if (widget.onRemove != null)
             IconButton(
                 key: const Key('preview-remove'),
@@ -1159,16 +1167,15 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                             children: [
                               PhotoThumbnail(
                                   selected: item, media: snapshot.data),
-                              if (widget.bridge.options.allowLivePhoto &&
-                                  (snapshot.data?.isMotion ??
-                                      item.entity?.isLivePhoto ??
-                                      false) &&
-                                  !item.displaysStatic)
-                                const Positioned(
-                                    left: 2,
-                                    bottom: 2,
-                                    child: Icon(Icons.motion_photos_on,
-                                        size: 16, color: Colors.white)),
+                              PhotoMotionBadge(
+                                  bridge: widget.bridge,
+                                  selected: item,
+                                  media: snapshot.data,
+                                  child: const Positioned(
+                                      left: 2,
+                                      bottom: 2,
+                                      child: Icon(Icons.motion_photos_on,
+                                          size: 16, color: Colors.white))),
                             ],
                           )),
                 ),

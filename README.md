@@ -96,6 +96,8 @@ paired image and motion video in one `kind: "live"` item. Standalone videos
 are controlled by `mediaTypes`. Pass a JSON boolean for `allowLivePhoto`.
 
 `allowEditing` defaults to `true` and controls the photo editing tools.
+With `allowLivePhoto: true`, users can turn motion off or back on in the
+selection preview even when editing is disabled.
 `requireCropOnConfirm` defaults to `false`. Set it to `true` to open
 the crop tool for each unedited still photo at confirmation. The user can
 adjust the crop or accept the full frame. Live photos delivered as pairs

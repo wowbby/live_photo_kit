@@ -26,6 +26,9 @@ class _Album {
   Future<void> open(
     WidgetTester tester, {
     bool video = false,
+    bool allowEditing = true,
+    bool allowLivePhoto = true,
+    bool grantCurrent = false,
     Future<String?> Function(String)? duration,
     Future<void> Function(List<SelectedAsset>)? confirm,
   }) async {
@@ -37,6 +40,8 @@ class _Album {
             'live_photo_kit/photo_picker/${call.arguments['id']}');
         messenger.setMockMethodCallHandler(channel, (request) async {
           calls.add(request);
+          if (request.method == 'setBrowserMotion') return true;
+          if (request.method == 'authorizeCurrent') return grantCurrent;
           if (request.method == 'checkVideoForCompletion') {
             return await duration!(request.arguments['uri'] as String);
           }
@@ -65,7 +70,8 @@ class _Album {
     });
     bridge = _Bridge(PhotoPickerOptions(
       embeddedInHostRoute: true,
-      allowEditing: !video,
+      allowEditing: !video && allowEditing,
+      allowLivePhoto: allowLivePhoto,
       showOriginalChoice: !video,
       albumMode: video ? PhotoMediaMode.videoOnly : PhotoMediaMode.photoOnly,
     ));
@@ -94,6 +100,103 @@ class _Album {
 }
 
 void main() {
+  testWidgets(
+      'Harmony native browser and selected preview share the motion choice without editing',
+      (tester) async {
+    final album = _Album();
+    List<SelectedAsset>? delivered;
+    await album.open(tester,
+        allowEditing: false, confirm: (items) async => delivered = items);
+    const media = MethodChannel('live_photo_kit/media');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(media,
+        (call) async {
+      return call.method == 'inspect'
+          ? {'assetId': uri, 'format': 'movingPhoto', 'status': 'verified'}
+          : null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(media, null));
+    Future<void> browse(String id, {bool supported = true}) => album.emit(
+        tester,
+        'browserChanged',
+        {'inPreview': true, 'uri': id, if (supported) 'browserMotion': true});
+    final native = find.byKey(const Key('browser-motion-toggle'));
+    final toggle = find.byKey(const Key('preview-motion-toggle'));
+    await browse(uri, supported: false);
+    expect(native, findsNothing);
+    await browse(uri);
+    expect(find.byKey(const Key('album-edit')), findsNothing);
+    await tester.tap(native);
+    await tester.pumpAndSettle();
+    expect(find.text('动态已关闭'), findsOneWidget);
+    await browse(other);
+    expect(find.text('动态已关闭'), findsNothing);
+    await browse(uri);
+    expect(find.text('动态已关闭'), findsOneWidget);
+    expect(
+        album.calls.lastWhere((c) => c.method == 'setBrowserMotion').arguments,
+        {'uri': uri, 'enabled': false});
+    await tester.tap(find.byKey(const Key('album-preview')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('preview-edit')), findsNothing);
+    expect(find.text('动态已关闭 · 仅使用静态照片'), findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('动态已关闭'), findsNothing);
+    expect(
+        album.calls.lastWhere((c) => c.method == 'setBrowserMotion').arguments,
+        {'uri': uri, 'enabled': true});
+    await tester.tap(find.byKey(const Key('album-complete')));
+    await tester.pumpAndSettle();
+    expect(delivered!.single.motionEnabled, true);
+  });
+
+  for (final grant in [false, true]) {
+    testWidgets(
+        'Harmony motion switch leaves an unselected current photo subject to its URI grant ($grant)',
+        (tester) async {
+      final album = _Album();
+      List<SelectedAsset>? delivered;
+      await album.open(tester,
+          allowEditing: false,
+          grantCurrent: grant,
+          confirm: (items) async => delivered = items);
+      await album.emit(tester, 'selectionChanged', {'uris': <String>[]});
+      // The user has navigated to a different, unselected system item.
+      await album.emit(tester, 'browserChanged',
+          {'inPreview': true, 'uri': other, 'browserMotion': true});
+      await tester.tap(find.byKey(const Key('browser-motion-toggle')));
+      await tester.pumpAndSettle();
+      expect(album.calls.where((c) => c.method == 'authorizeCurrent'), isEmpty);
+      await tester.tap(find.byKey(const Key('album-complete')));
+      await tester.pumpAndSettle();
+      expect(
+          album.calls
+              .lastWhere((c) => c.method == 'authorizeCurrent')
+              .arguments,
+          {'uri': other});
+      if (grant) {
+        expect(delivered!.single.id, other);
+        expect(delivered!.single.motionEnabled, false);
+      } else {
+        expect(delivered, isNull);
+        expect(find.text('请在系统预览中勾选当前项目后继续。'), findsOneWidget);
+      }
+    });
+  }
+
+  testWidgets('Harmony suppresses native motion for still-only sessions',
+      (tester) async {
+    final album = _Album();
+    await album.open(tester, allowLivePhoto: false);
+    await album.emit(tester, 'browserChanged',
+        {'inPreview': true, 'uri': uri, 'browserMotion': true});
+    expect(find.byKey(const Key('browser-motion-toggle')), findsNothing);
+    expect(album.calls.where((c) => c.method == 'setBrowserMotion'), isEmpty);
+  });
+
   testWidgets('Harmony grid edit opens the newest selected photo',
       (tester) async {
     final album = _Album();

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:live_photo_kit/src/api/photo_picker_options.dart';
 import 'package:live_photo_kit/src/media/media_asset.dart';
 import 'package:live_photo_kit/src/media/media_bridge.dart';
 import 'package:live_photo_kit/src/ui/editable_asset_picker.dart';
@@ -15,11 +16,15 @@ class _Album extends DefaultAssetPickerProvider {
 }
 
 class _Bridge extends MediaBridge {
+  _Bridge({this.options = const PhotoPickerOptions()});
+  @override
+  final PhotoPickerOptions options;
   @override
   void preloadSelection(Iterable<String> assetIds) {}
 }
 
 class _EditBridge extends _Bridge {
+  _EditBridge({super.options});
   final inspected = <String>[];
   final pending = Completer<MediaAsset>();
 
@@ -31,6 +36,40 @@ class _EditBridge extends _Bridge {
 }
 
 void main() {
+  testWidgets(
+      'grid retains motion disabled on an unselected item before selection',
+      (tester) async {
+    final album = _Album();
+    final bridge =
+        _EditBridge(options: const PhotoPickerOptions(allowEditing: false));
+    final entity = AssetEntity(id: 'live', typeInt: 1, width: 32, height: 32);
+    album.currentAssets = [entity];
+    bridge.pending.complete(
+        MediaAsset.fromMap({'assetId': entity.id, 'format': 'motionPhoto'}));
+    final delegate = EditableAssetPickerDelegate(
+        bridge: bridge,
+        provider: album,
+        initialPermission: PermissionState.authorized,
+        initialSelection: const []);
+    await tester.pumpWidget(MaterialApp(
+        home: Builder(
+            builder: (ctx) => TextButton(
+                onPressed: () => delegate.viewAsset(ctx, 0, entity),
+                child: const Text('打开')))));
+    await tester.tap(find.text('打开'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('preview-edit')), findsNothing);
+    await tester.tap(find.byKey(const Key('preview-motion-toggle')));
+    await tester.pumpAndSettle();
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(album.selectedAssets, isEmpty);
+    album.selectAsset(entity);
+    expect(delegate.assetFor(album.selectedAssets.single).motionEnabled, false);
+    await tester.pumpWidget(const SizedBox.shrink());
+    delegate.dispose();
+  });
+
   testWidgets(
       'grid edit opens the most recently selected photo and skips videos',
       (tester) async {

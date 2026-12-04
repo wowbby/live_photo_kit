@@ -397,7 +397,9 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
         }
         if (uploadSelection != null) bridge.preparation.checkCancelled();
         if (error is PhotoPreparationCancelled ||
-            error is PhotoUploadSizeExceeded) rethrow;
+            error is PhotoUploadSizeExceeded) {
+          rethrow;
+        }
         throw _kitError(error, fallback: PhotoKitErrorCode.preparationFailed);
       }
     }

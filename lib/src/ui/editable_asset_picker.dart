@@ -87,17 +87,6 @@ class EditableAssetPickerDelegate
   bool _foreground = true;
   bool _disposed = false;
   bool _closing = false;
-  // Keep only recently built album cells, scoped to this picker and file version.
-  final _motionBadges = <(String, int?), Future<bool>>{};
-  Future<bool> _motionBadge(AssetEntity asset) {
-    final key = (asset.id, asset.modifiedDateSecond);
-    final known = _motionBadges[key];
-    if (known != null) return known;
-    if (_motionBadges.length >= 256)
-      _motionBadges.remove(_motionBadges.keys.first);
-    return _motionBadges[key] = bridge.hasAlbumMotionBadge(asset.id);
-  }
-
   List<String> _preloadIds = const [];
   bool _currentPreloadsPaused = false;
 
@@ -253,7 +242,7 @@ class EditableAssetPickerDelegate
                       .map(assetFor)
                       .toList();
                 },
-          onEdited: bridge.options.allowEditing ? _remember : null,
+          onEdited: _remember,
           onSelectionChanged: _syncSelection,
           onComplete: onConfirm,
           onConfirmed: (selection) {
@@ -304,8 +293,9 @@ class EditableAssetPickerDelegate
     } on PhotoPreparationCancelled {
       // The current selection remains available for retry.
     } on PhotoUploadSizeExceeded catch (error) {
-      if (!_disposed && context.mounted)
+      if (!_disposed && context.mounted) {
         _error = showPhotoUploadSizeToast(context, error);
+      }
     } catch (error) {
       _error = describeMediaError(error);
     } finally {
@@ -671,25 +661,15 @@ class EditableAssetPickerDelegate
               asset.isLivePhoto) {
             return thumbnail;
           }
-          return ValueListenableBuilder<Set<String>>(
-            valueListenable: bridge.motionPhotoIds,
-            child: thumbnail,
-            builder: (context, ids, child) {
-              Widget tile(bool marked) =>
-                  Stack(fit: StackFit.expand, children: [
-                    child!,
-                    if (marked)
-                      KeyedSubtree(
-                          key: ValueKey('album-motion-${asset.id}'),
-                          child: buildLivePhotoIndicator(context, asset)),
-                  ]);
-              if (ids.contains(asset.id)) return tile(true);
-              return FutureBuilder<bool>(
-                  key: ValueKey((asset.id, asset.modifiedDateSecond)),
-                  future: _motionBadge(asset),
-                  builder: (_, hint) => tile(hint.data == true));
-            },
-          );
+          return Stack(fit: StackFit.expand, children: [
+            thumbnail,
+            PhotoMotionBadge(
+                bridge: bridge,
+                selected: selected,
+                child: KeyedSubtree(
+                    key: ValueKey('album-motion-${asset.id}'),
+                    child: buildLivePhotoIndicator(context, asset))),
+          ]);
         }
         return Stack(fit: StackFit.expand, children: [
           PhotoThumbnail(selected: selected),

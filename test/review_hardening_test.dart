@@ -13,6 +13,9 @@ import 'package:live_photo_kit/src/media/portable_preview_bridge.dart';
 import 'package:live_photo_kit/src/ui/photo_preview_screen.dart';
 
 class Bridge extends MediaBridge {
+  Bridge({this.options = const PhotoPickerOptions()});
+  @override
+  final PhotoPickerOptions options;
   final starts = <String, int>{};
   ValueChanged<bool>? done;
   @override
@@ -164,16 +167,23 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
   });
-  for (final editable in [false, true]) {
+  for (final (draft, allowEditing) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
     testWidgets(
-        'revisiting a dynamic photo plays once per visit (editable: $editable)',
+        'revisiting a dynamic photo plays once per visit (draft: $draft, editing: $allowEditing)',
         (tester) async {
-      final bridge = Bridge();
+      final bridge =
+          Bridge(options: PhotoPickerOptions(allowEditing: allowEditing));
+      final changes = <bool>[];
       Widget screen(String key) => MaterialApp(
               home: PhotoPreviewScreen(
                   key: ValueKey(key),
                   bridge: bridge,
-                  onEdited: editable ? (_) {} : null,
+                  onEdited:
+                      draft ? (item) => changes.add(item.motionEnabled) : null,
                   assets: const [
                 SelectedAsset(id: 'a', name: 'a'),
                 SelectedAsset(id: 'b', name: 'b')
@@ -195,14 +205,19 @@ void main() {
       expect(bridge.starts['a'], 2);
       bridge.done!(true);
       await tester.pumpAndSettle();
-      if (editable) {
+      expect(find.byKey(const Key('preview-edit')),
+          draft && allowEditing ? findsOneWidget : findsNothing);
+      if (draft) {
+        expect(find.byKey(const Key('preview-motion-replay')), findsNothing);
         final toggle = find.byKey(const Key('preview-motion-toggle'));
         await tester.tap(toggle);
         await tester.pumpAndSettle();
         expect(find.text('动态已关闭 · 仅使用静态照片'), findsOneWidget);
         expect(bridge.starts['a'], 2);
         await tester.tap(toggle);
+        expect(changes, [false, true]);
       } else {
+        expect(find.byKey(const Key('preview-motion-toggle')), findsNothing);
         await tester.tap(find.byKey(const Key('preview-motion-replay')));
       }
       await tester.pumpAndSettle();
@@ -212,4 +227,19 @@ void main() {
       expect(bridge.starts['a'], 4);
     });
   }
+  testWidgets('still-only selection suppresses even a cached motion inspection',
+      (tester) async {
+    final bridge =
+        Bridge(options: const PhotoPickerOptions(allowLivePhoto: false));
+    await tester.pumpWidget(MaterialApp(
+        home: PhotoPreviewScreen(
+      bridge: bridge,
+      onEdited: (_) {},
+      assets: const [SelectedAsset(id: 'a', name: 'a')],
+    )));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('preview-motion-toggle')), findsNothing);
+    expect(find.byKey(const Key('preview-motion-replay')), findsNothing);
+    expect(bridge.starts, isEmpty);
+  });
 }

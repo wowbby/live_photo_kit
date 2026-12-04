@@ -78,7 +78,21 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   int _nativeRevision = 0;
   Future<void> _nativeUpdates = Future.value();
   String? _currentUri;
+  bool _browserMotion = false;
+  bool _changingMotion = false;
   String? _notice;
+
+  SelectedAsset? get _browserMotionAsset {
+    final uri = _currentUri;
+    if (uri == null ||
+        !_inNativePreview ||
+        !_browserMotion ||
+        widget.referencesOnly ||
+        !widget.bridge.options.allowLivePhoto) {
+      return null;
+    }
+    return _asset(uri);
+  }
 
   List<SelectedAsset> get _selection =>
       _ids.map((id) => _versions[id]!).toList(growable: false);
@@ -91,12 +105,13 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
       ? _currentUri
       : null;
 
-  SelectedAsset _asset(String uri) => _versions.putIfAbsent(uri, () {
-        final parsed = Uri.tryParse(uri);
-        final name = parsed?.pathSegments.lastOrNull;
-        return SelectedAsset(
-            id: uri, name: name == null || name.isEmpty ? '照片' : name);
-      });
+  SelectedAsset _asset(String uri) {
+    final prior = _versions[uri];
+    if (prior != null) return prior;
+    final name = Uri.tryParse(uri)?.pathSegments.lastOrNull;
+    return SelectedAsset(
+        id: uri, name: name == null || name.isEmpty ? '照片' : name);
+  }
 
   @override
   void initState() {
@@ -255,12 +270,19 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
             _checkingVideo = state['checkingVideo'] == true;
             _inNativePreview = state['inPreview'] == true;
             _currentUri = state['uri'] as String?;
+            _browserMotion = state['browserMotion'] == true;
             _albumName = state['albumName'] as String? ?? _albumName;
             _choosingAlbum = state['choosingAlbum'] == true;
           }
         });
       }
-      if (_ready) await _syncNative();
+      if (_ready) {
+        await _syncNative();
+        final item = _browserMotionAsset;
+        if (item != null && item.displaysStatic) {
+          await _setBrowserMotion(item, false);
+        }
+      }
     } catch (error) {
       _showError(error);
     }
@@ -287,7 +309,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
           code: 'selection_limit', message: '最多选择 ${widget.maxAssets} 张照片。');
     }
     for (final id in ids) {
-      _asset(id);
+      _versions[id] ??= _asset(id);
     }
     _displayedPaths.removeWhere((id, _) => !ids.contains(id));
     setState(() {
@@ -357,6 +379,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
           });
           break;
         case 'browserChanged':
+          final previousMotionId = _browserMotionAsset?.id;
           setState(() {
             _inNativePreview = (args as Map)['inPreview'] == true;
             final nextUri = args['uri'] as String?;
@@ -364,7 +387,14 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
               _clearedSelection = false;
             }
             _currentUri = nextUri;
+            _browserMotion = args['browserMotion'] == true;
           });
+          final item = _browserMotionAsset;
+          if (item != null &&
+              item.id != previousMotionId &&
+              item.displaysStatic) {
+            await _setBrowserMotion(item, false);
+          }
           break;
         case 'ready':
           setState(() => _ready = true);
@@ -379,6 +409,30 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
       _showError(error);
     }
     return null;
+  }
+
+  Future<bool> _setBrowserMotion(SelectedAsset item, bool enabled) async =>
+      await _channel?.invokeMethod<bool>(
+          'setBrowserMotion', {'uri': item.id, 'enabled': enabled}) ??
+      false;
+
+  Future<void> _toggleBrowserMotion() async {
+    final item = _browserMotionAsset;
+    if (item == null || item.edit != null || _changingMotion || _completing) {
+      return;
+    }
+    final enabled = !item.motionEnabled;
+    setState(() => _changingMotion = true);
+    try {
+      if (await _setBrowserMotion(item, enabled) && mounted) {
+        setState(() => _versions[item.id] = item.withMotionEnabled(enabled));
+        _updatePreloads();
+      }
+    } catch (error) {
+      _showError(error);
+    } finally {
+      if (mounted) setState(() => _changingMotion = false);
+    }
   }
 
   Future<void> _syncNative() async {
@@ -445,6 +499,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
         _viewing ||
         _capturing ||
         _completing ||
+        _changingMotion ||
         (_ids.isEmpty && focusId == null)) {
       return;
     }
@@ -506,9 +561,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
             initialSelection: _selection,
             maxSelection: widget.maxAssets,
             editOnEntry: edit,
-            onEdited: widget.bridge.options.allowEditing
-                ? (asset) => _versions[asset.id] = asset
-                : null,
+            onEdited: (asset) => _versions[asset.id] = asset,
             onSelectionChanged: (selection) {
               for (final asset in selection) {
                 _versions[asset.id] = asset;
@@ -539,6 +592,8 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
         return;
       }
       await _syncNative();
+      final item = _browserMotionAsset;
+      if (item != null) await _setBrowserMotion(item, !item.displaysStatic);
     } catch (error) {
       _showError(error);
     } finally {
@@ -597,6 +652,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
         _viewing ||
         _capturing ||
         _completing ||
+        _changingMotion ||
         (_ids.isEmpty && current == null)) {
       return;
     }
@@ -698,12 +754,14 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   Widget build(BuildContext context) {
     _completion.observe(context);
     _scheduleViewport();
-    final available = _ready && !_viewing && !_capturing && !_completing;
+    final available =
+        _ready && !_viewing && !_capturing && !_completing && !_changingMotion;
     final enabled = available && !_checkingVideo && _ids.isNotEmpty;
     final current = _unselectedCurrent;
     final editCandidates =
         _selection.where((a) => !_inNativePreview || a.id == _currentUri);
     final canEdit = enabled && editCandidates.any((a) => _videoType(a) != true);
+    final motion = _browserMotionAsset;
     final page = Theme(
         data: MediaStyle.theme,
         child: PopScope(
@@ -751,6 +809,23 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                             ? Icons.arrow_drop_up
                             : Icons.arrow_drop_down),
                       ])),
+              actions: [
+                if (motion != null)
+                  Semantics(
+                    toggled: !motion.displaysStatic,
+                    child: TextButton.icon(
+                      key: const Key('browser-motion-toggle'),
+                      onPressed: available && motion.edit == null
+                          ? _toggleBrowserMotion
+                          : null,
+                      style: _buttonStyle,
+                      icon: Icon(motion.displaysStatic
+                          ? Icons.motion_photos_off
+                          : Icons.motion_photos_on),
+                      label: Text(motion.displaysStatic ? '动态已关闭' : '动态'),
+                    ),
+                  ),
+              ],
               leading: _inNativePreview || _choosingAlbum
                   ? BackButton(onPressed: _back)
                   : CloseButton(onPressed: _back),
