@@ -22,7 +22,9 @@ xcrun swiftc ios/Classes/AlbumVideoPreviewSource.swift ios/NativeTests/AlbumVide
   -o artifacts/ios-native-tests/album-video-preview-tests
 artifacts/ios-native-tests/album-video-preview-tests
 
-xcrun swiftc ios/Classes/CurrentAlbumImageExport.swift ios/NativeTests/CurrentAlbumImageTests.swift \
+xcrun swiftc ios/Classes/CurrentAlbumImageExport.swift ios/Classes/CurrentAlbumMediaExport.swift \
+  ios/Classes/MediaResourceReadBatch.swift ios/Classes/LocalPairImport.swift ios/Classes/StandaloneVideo.swift \
+  ios/NativeTests/CurrentAlbumImageTests.swift \
   -o artifacts/ios-native-tests/current-album-image-tests
 artifacts/ios-native-tests/current-album-image-tests
 

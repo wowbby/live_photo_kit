@@ -39,10 +39,11 @@ class _RecordingTransport extends EssPreviewTransport {
 
 enum _PutFault { partialWrite, responseLost, status203, status503 }
 
-class _FailingClient extends Fake implements HttpClient {
-  _FailingClient(this.fault);
-  final _PutFault fault;
-  final requests = <_FailingRequest>[];
+class _ScriptedClient extends Fake implements HttpClient {
+  _ScriptedClient(this.fault, {this.consumeChunk});
+  final Future<void> Function()? consumeChunk;
+  final _PutFault? fault;
+  final requests = <_ScriptedRequest>[];
   bool closed = false;
 
   @override
@@ -50,7 +51,7 @@ class _FailingClient extends Fake implements HttpClient {
 
   @override
   Future<HttpClientRequest> putUrl(Uri url) async {
-    final request = _FailingRequest(fault);
+    final request = _ScriptedRequest(fault, consumeChunk);
     requests.add(request);
     return request;
   }
@@ -64,9 +65,10 @@ class _Headers extends Fake implements HttpHeaders {
   void set(String name, Object value, {bool preserveHeaderCase = false}) {}
 }
 
-class _FailingRequest extends Fake implements HttpClientRequest {
-  _FailingRequest(this.fault);
-  final _PutFault fault;
+class _ScriptedRequest extends Fake implements HttpClientRequest {
+  _ScriptedRequest(this.fault, this.consumeChunk);
+  final Future<void> Function()? consumeChunk;
+  final _PutFault? fault;
   int bytesRead = 0;
   int responseRequests = 0;
 
@@ -81,6 +83,7 @@ class _FailingRequest extends Fake implements HttpClientRequest {
   Future<void> addStream(Stream<List<int>> stream) async {
     await for (final chunk in stream) {
       bytesRead += chunk.length;
+      await consumeChunk?.call();
       if (fault == _PutFault.partialWrite) {
         throw const SocketException('connection lost after the first chunk');
       }
@@ -93,7 +96,11 @@ class _FailingRequest extends Fake implements HttpClientRequest {
     if (fault == _PutFault.responseLost) {
       throw TimeoutException('response lost after writing the complete body');
     }
-    return _HttpStatusResponse(fault == _PutFault.status203 ? 203 : 503);
+    return _HttpStatusResponse(switch (fault) {
+      null => 200,
+      _PutFault.status203 => 203,
+      _ => 503,
+    });
   }
 }
 
@@ -108,6 +115,19 @@ class _HttpStatusResponse extends Fake implements HttpClientResponse {
     const body = '{"Status":"ok","Url":"https://preview.example/object"}';
     return combine(initialValue, utf8.encode(body));
   }
+}
+
+class _SyntheticFile extends Fake implements File {
+  @override
+  Future<int> length() async => 4;
+
+  @override
+  Stream<List<int>> openRead([int? start, int? end]) => Stream.fromIterable([
+        [1],
+        [2],
+        [3],
+        [4]
+      ]);
 }
 
 void main() {
@@ -683,10 +703,39 @@ void main() {
     });
   }
 
+  for (final stalled in [false, true]) {
+    test('upload handles a ${stalled ? "stalled" : "progressing"} socket',
+        () async {
+      final client = _ScriptedClient(null,
+          consumeChunk: () => stalled
+              ? Completer<void>().future
+              : Future<void>.delayed(const Duration(milliseconds: 400)));
+      final operation = HttpOverrides.runZoned(
+          () => EssPreviewTransport(
+                  requestUploadUrl: transport.requestUploadUrl,
+                  uploadIdleTimeout: const Duration(seconds: 1))
+              .upload(
+                  file: _SyntheticFile(),
+                  mediaType: '3',
+                  nameExtension: 'mov',
+                  accessToken: token),
+          createHttpClient: (_) => client);
+      await expectLater(
+          operation.timeout(const Duration(seconds: 8)),
+          stalled
+              ? throwsA(isA<HttpException>())
+              : completion('https://preview.example/object'));
+      expect(requests, hasLength(1));
+      expect(client.requests.single.bytesRead, stalled ? 1 : 4);
+      expect(client.requests.single.responseRequests, stalled ? 0 : 1);
+      expect(client.closed, isTrue);
+    });
+  }
+
   for (final fault in _PutFault.values) {
     test('never replays a PUT after ${fault.name}', () async {
       const bodyBytes = 256 * 1024;
-      final client = _FailingClient(fault);
+      final client = _ScriptedClient(fault);
       final picked = selection(
           [media('ambiguous', PhotoKind.video, videoBytes: bodyBytes)]);
       final realTransport = EssPreviewUploader(

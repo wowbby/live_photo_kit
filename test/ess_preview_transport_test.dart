@@ -17,7 +17,8 @@ Map<String, dynamic> credentials(
 // Only a loopback socket is opened. The transport still handles the complete
 // request and reads a real HTTP response, including status and response bytes.
 class _LoopbackClient extends Fake implements HttpClient {
-  _LoopbackClient(this.inner, this.server);
+  _LoopbackClient(this.inner, this.server, this.target);
+  final String target;
   final HttpClient inner;
   final HttpServer server;
   bool closed = false;
@@ -25,7 +26,7 @@ class _LoopbackClient extends Fake implements HttpClient {
   set connectionTimeout(Duration? timeout) => inner.connectionTimeout = timeout;
   @override
   Future<HttpClientRequest> putUrl(Uri url) {
-    expect(url.toString(), _target);
+    expect(url.toString(), target);
     return inner.putUrl(Uri.http('127.0.0.1:${server.port}', '/put'));
   }
 
@@ -67,6 +68,7 @@ void main() {
   Future<String> serve(
       {required int status,
       required String body,
+      String target = _target,
       bool onePut = false,
       bool loseFirstConnection = false}) async {
     final failedClient =
@@ -74,8 +76,8 @@ void main() {
     var clients = 0;
     var signatures = 0;
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    final client = _LoopbackClient(HttpClient(), server);
-    final received = server.first.then((request) async {
+    final client = _LoopbackClient(HttpClient(), server, target);
+    final received = server.asyncMap((request) async {
       expect(request.method, 'PUT');
       expect(request.headers.contentLength, 3);
       expect(request.headers.contentType?.mimeType, 'application/octet-stream');
@@ -85,7 +87,7 @@ void main() {
       request.response.statusCode = status;
       request.response.write(body);
       await request.response.close();
-    });
+    }).drain<void>();
     final transport = EssPreviewTransport(requestUploadUrl: (params) async {
       signatures++;
       expect(params, {
@@ -95,7 +97,7 @@ void main() {
         'accessToken': 'secret',
         'uploadMethod': '0',
       });
-      return credentials(error: '0');
+      return credentials(target: target, error: '0');
     });
     try {
       return await HttpOverrides.runZoned(
@@ -146,17 +148,14 @@ void main() {
         _download);
   });
 
-  test('reserves known formats before selecting a file; rejects expired ticket',
+  test('sends a fresh ticket even when its Expires predates the device clock',
       () async {
-    final transport = EssPreviewTransport(
-        requestUploadUrl: (_) async =>
-            credentials(target: 'https://upload.invalid/?Expires=1'));
-    final ticket = await transport.requestTicket(
-        mediaType: '0', nameExtension: 'heic', accessToken: 'a');
-    expect(ticket.mediaType, '0');
-    expect(ticket.nameExtension, 'heic');
-    await expectLater(transport.put(file: file, ticket: ticket),
-        throwsA(isA<EssPreviewTicketExpired>()));
+    expect(
+        await serve(
+            status: 200,
+            target: 'https://upload.invalid/?Expires=1',
+            body: jsonEncode({'Status': 'ok', 'Url': _download})),
+        _download);
   });
 
   test('only definitive expiration responses produce a retryable ticket error',

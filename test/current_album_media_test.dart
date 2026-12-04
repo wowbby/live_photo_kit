@@ -1,0 +1,140 @@
+import 'dart:io';
+
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:live_photo_kit/src/api/photo_picker.dart';
+import 'package:live_photo_kit/src/media/media_bridge.dart';
+
+class _CurrentAlbum extends MediaBridge {
+  _CurrentAlbum(this.root);
+  final Directory root;
+
+  @override
+  String get platform => 'ios';
+
+  @override
+  Future<Directory> exportDirectory() async => root;
+
+  @override
+  Future<List<SelectedAsset>?> pick(
+      BuildContext context, List<SelectedAsset> selected,
+      {int maxAssets = 9,
+      String completionLabel = '完成',
+      bool enableCamera = false,
+      bool saveCapturedToAlbum = false,
+      Future<void> Function(List<SelectedAsset>)? onConfirm}) async {
+    const items = [
+      SelectedAsset(id: 'still', name: 'crop.jpg'),
+      SelectedAsset(id: 'livePhoto', name: 'pair.jpg'),
+      SelectedAsset(id: 'video', name: 'trim.mov'),
+    ];
+    for (final item in items) {
+      await inspect(item.id);
+    }
+    await onConfirm!(items);
+    return items;
+  }
+}
+
+void main() {
+  const channel = MethodChannel('live_photo_kit/media');
+  for (final incomplete in [false, true]) {
+    testWidgets('current iOS mixed album, incomplete pair: $incomplete',
+        (tester) async {
+      late BuildContext context;
+      await tester.pumpWidget(MaterialApp(home: Builder(builder: (value) {
+        context = value;
+        return const SizedBox();
+      })));
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final exports = <String, int>{};
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        final args = Map<Object?, Object?>.from(call.arguments as Map);
+        final id = args['assetId']! as String;
+        if (call.method == 'currentAlbumMediaVersion') {
+          // Photos has no modification date for this still. The video was
+          // edited after the preview. Neither cached rendition can be reused.
+          if (id == 'still') return null;
+          return id == 'video' ? '2' : '1';
+        }
+        expect(call.method, 'exportCurrentAlbumMedia');
+        final version = exports.update(id, (v) => v + 1, ifAbsent: () => 1);
+        final dir = await Directory(args['destinationDirectory']! as String)
+            .resolveSymbolicLinks();
+        Future<Map<String, Object>> part(String name, String type, String role,
+            {bool original = true}) async {
+          final file = await File('$dir/$name').writeAsBytes([version]);
+          return {
+            'path': file.path,
+            'name': name,
+            'mimeType': type,
+            'role': role,
+            'isOriginal': original,
+            'bytes': 1
+          };
+        }
+
+        final image = await part('current.jpg', 'image/jpeg',
+            id == 'video' ? 'videoCover' : 'originalPhoto',
+            original: id != 'video');
+        final hasVideo = id != 'still' && !(incomplete && id == 'livePhoto');
+        final movie = hasVideo
+            ? await part('current.mov', 'video/quicktime',
+                id == 'video' ? 'video' : 'pairedVideo')
+            : null;
+        return {
+          'assetId': id,
+          'platform': 'ios',
+          'format': id,
+          'status': id == 'still' ? 'still' : 'verified',
+          'canPreview': id != 'still',
+          'exportReady': true,
+          'stillPath': image['path'],
+          'videoPath': movie?['path'],
+          'resources': [image, if (movie != null) movie],
+          'metadata': {
+            'source': 'currentAlbumMedia',
+            if (id != 'still') 'sourceVersion': '$version'
+          },
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await tester.runAsync(() async {
+        final root = await Directory.systemTemp.createTemp('current-media-');
+        try {
+          final pending = openPhotoPicker(context,
+              bridge: _CurrentAlbum(root),
+              options: const PhotoPickerOptions(
+                  albumMode: PhotoMediaMode.photoAndVideo,
+                  currentIOSAlbumMedia: true));
+          if (incomplete) {
+            await expectLater(pending, throwsA(isA<PhotoKitException>()));
+            return;
+          }
+          final result = await pending;
+          expect(exports, {'still': 2, 'livePhoto': 1, 'video': 2});
+          expect(result.items.map((item) => item.kind),
+              [PhotoKind.still, PhotoKind.live, PhotoKind.video]);
+          expect(result.items[1].deliveryFiles.map((f) => f.role),
+              [PhotoFileRole.image, PhotoFileRole.video]);
+          final upload =
+              result.items.expand((item) => item.deliveryFiles).toList();
+          expect(
+              await Future.wait(upload.map((f) => File(f.path).readAsBytes())),
+              [
+                [2],
+                [1],
+                [1],
+                [2]
+              ]);
+          await result.dispose();
+          expect(upload.any((f) => File(f.path).existsSync()), isFalse);
+        } finally {
+          await root.delete(recursive: true);
+        }
+      });
+    });
+  }
+}

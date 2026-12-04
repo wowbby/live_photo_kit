@@ -50,12 +50,14 @@ class EssPreviewTicketExpired extends _RetryableEssFailure {
 }
 
 class EssPreviewTransport {
-  const EssPreviewTransport({required this.requestUploadUrl});
+  const EssPreviewTransport(
+      {required this.requestUploadUrl,
+      this.uploadIdleTimeout = const Duration(minutes: 3)});
 
   final EssUploadUrlRequester requestUploadUrl;
   static const String appType = '617';
   static const _connectTimeout = Duration(seconds: 10);
-  static const _uploadTimeout = Duration(minutes: 3);
+  final Duration uploadIdleTimeout;
   static final _jitter = Random();
 
   /// Returns the HTTPS download URL supplied by the ESS storage callback.
@@ -133,12 +135,6 @@ class EssPreviewTransport {
       {required File file, required EssPreviewTicket ticket}) async {
     final client = HttpClient()..connectionTimeout = _connectTimeout;
     try {
-      final expires =
-          int.tryParse(ticket._url.queryParameters['Expires'] ?? '');
-      if (expires != null &&
-          expires <= DateTime.now().millisecondsSinceEpoch ~/ 1000) {
-        throw const EssPreviewTicketExpired();
-      }
       final length = await file.length();
       if (length == 0) {
         throw const FileSystemException('Empty ESS upload file.');
@@ -156,8 +152,12 @@ class EssPreviewTransport {
           .set(HttpHeaders.contentTypeHeader, 'application/octet-stream');
       request.headers.set('x-oss-callback', ticket._callback);
       request.contentLength = length;
-      await request.addStream(file.openRead()).timeout(_uploadTimeout);
-      final result = await request.close().timeout(_uploadTimeout);
+      // Each read and each backpressured write has its own inactivity limit.
+      // The single HTTP request stays open for the entire file.
+      await for (final chunk in file.openRead().timeout(uploadIdleTimeout)) {
+        await request.addStream(Stream.value(chunk)).timeout(uploadIdleTimeout);
+      }
+      final result = await request.close().timeout(uploadIdleTimeout);
       final bytes =
           await result.fold<BytesBuilder>(BytesBuilder(), (body, chunk) {
         if (body.length + chunk.length > 64 * 1024) {

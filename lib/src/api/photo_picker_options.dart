@@ -17,6 +17,7 @@ class PhotoPickerOptions {
       this.albumMode = PhotoMediaMode.photoOnly,
       this.captureMode = PhotoMediaMode.photoOnly,
       this.currentAlbumImages = false,
+      this.currentIOSAlbumMedia = false,
       this.embeddedInHostRoute = false,
       this.showOriginalChoice = false,
       this.requireCropOnConfirm = false,
@@ -44,6 +45,9 @@ class PhotoPickerOptions {
 
   /// Use the current still rendition, as displayed by the system album.
   final bool currentAlbumImages;
+
+  /// Use the current Photos rendition for stills, paired Live Photos and videos.
+  final bool currentIOSAlbumMedia;
   final bool showOriginalChoice, requireCropOnConfirm, selectionEnabled;
 
   /// Allow a host with an existing larger selection or recording limit to pass it through.

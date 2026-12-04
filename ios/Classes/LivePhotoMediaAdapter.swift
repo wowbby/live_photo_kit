@@ -17,6 +17,13 @@ final class LivePhotoMediaAdapter {
         let modificationDate: Date?
         let directory: URL
         let value: [String: Any]
+
+        func previewSnapshot() throws -> MediaPreviewSnapshot {
+            guard let still = value["stillPath"] as? String, let movie = value["videoPath"] as? String else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return try MediaPreviewSnapshot(value: value, stillPath: still, videoPath: movie)
+        }
     }
     private struct ResourceReadResult {
         let written: [String: Any]?
@@ -71,6 +78,10 @@ final class LivePhotoMediaAdapter {
     private weak var presentedController: UIViewController?
     // UIKit and replies are main-thread-owned; resource state is worker-owned.
     private let currentImages = CurrentAlbumImageExport()
+    private let currentMedia = CurrentAlbumMediaExport()
+    // The Flutter draft owns these files. Cache their identities only so both
+    // preview routes can authenticate the exact pair returned by this adapter.
+    private var draftPairs: [String: CacheEntry] = [:]
     private let gridThumbnails = LocalAlbumGridThumbnails()
     private var disposed = false
     private var workerDisposed = false
@@ -100,6 +111,7 @@ final class LivePhotoMediaAdapter {
         channel.setMethodCallHandler(nil)
         captureCoordinator.dispose()
         currentImages.dispose()
+        currentMedia.dispose()
         gridThumbnails.dispose()
         let callbacks = Array(activeResults.values)
         activeResults.removeAll()
@@ -116,6 +128,7 @@ final class LivePhotoMediaAdapter {
         presentedController = nil
         worker.async {
             self.workerDisposed = true
+            self.draftPairs.removeAll()
             for (id, pending) in Array(self.pairImports) {
                 pending.asset.cancelLoading()
                 self.finishPairImport(id, value: self.error("unavailable", "媒体插件已关闭。"), keep: false)
@@ -149,17 +162,42 @@ final class LivePhotoMediaAdapter {
                 result(error("busy", "请先关闭当前媒体预览。")); return
             }
             captureCoordinator.capture(arguments: args, result: result)
-        case "currentAlbumImageVersion":
+        case "currentAlbumImageVersion", "currentAlbumMediaVersion":
             guard let id = args["assetId"] as? String, !id.isEmpty else {
                 result(error("invalid_arguments", "缺少照片标识。")); return
             }
             withPhotoAccess(result: result) { [self] in
                 worker.async {
                     do {
-                        let version = try CurrentAlbumImageExport.currentVersion(id: id)
+                        let version = try call.method == "currentAlbumMediaVersion"
+                            ? CurrentAlbumMediaExport.currentVersion(id: id)
+                            : CurrentAlbumImageExport.currentVersion(id: id)
                         DispatchQueue.main.async { result(version) }
                     } catch {
                         DispatchQueue.main.async { result(self.error("source_unavailable", "无法读取所选照片，请重新选择。")) }
+                    }
+                }
+            }
+        case "exportCurrentAlbumMedia":
+            guard let id = args["assetId"] as? String, !id.isEmpty,
+                  let folder = args["destinationDirectory"] as? String else {
+                result(error("invalid_arguments", "缺少媒体标识或草稿目录。")); return
+            }
+            withPhotoAccess(result: result) { [self] in
+                currentMedia.read(id: id, directory: folder) { [self] value in
+                    guard !disposed else { return }
+                    guard let value = value else {
+                        result(error("source_unavailable", "无法读取所选媒体的当前版本，请重新选择。")); return
+                    }
+                    guard value["format"] as? String == "livePhoto", let still = value["stillPath"] as? String else {
+                        result(value); return
+                    }
+                    worker.async {
+                        guard !self.workerDisposed else { return }
+                        self.draftPairs = self.draftPairs.filter { FileManager.default.fileExists(atPath: $0.key) }
+                        self.draftPairs[still] = CacheEntry(modificationDate: nil,
+                            directory: URL(fileURLWithPath: folder, isDirectory: true), value: value)
+                        DispatchQueue.main.async { if !self.disposed { result(value) } }
                     }
                 }
             }
@@ -705,6 +743,15 @@ final class LivePhotoMediaAdapter {
             entry.value["assetId"] as? String == id && entry.value["stillPath"] as? String == stillPath &&
                 entry.value["videoPath"] as? String == videoPath
         }
+        // Flutter preserves its draft path spelling; the OS home may use the
+        // /var alias for /private/var. Compare the two exact registered files.
+        if !draftPairs.isEmpty, let movie = videoPath {
+            let still = URL(fileURLWithPath: stillPath).standardizedFileURL.resolvingSymlinksInPath().path
+            if let draft = draftPairs[still], draft.value["assetId"] as? String == id,
+               draft.value["videoPath"] as? String == URL(fileURLWithPath: movie).standardizedFileURL.resolvingSymlinksInPath().path {
+                return draft
+            }
+        }
         if let current = cache[id], matches(current) { return current }
         return retainedVersions.values.first(where: matches)
     }
@@ -752,7 +799,7 @@ final class LivePhotoMediaAdapter {
                 guard cached.value["format"] as? String == arguments["format"] as? String else {
                     throw NSError(domain: "live_photo_kit", code: 2)
                 }
-                snapshot = try MediaPreviewSnapshot(value: cached.value, stillPath: stillPath, videoPath: videoPath)
+                snapshot = try cached.previewSnapshot()
             } catch {
                 failure = self.error("resource_unavailable", error.localizedDescription)
             }
@@ -777,7 +824,7 @@ final class LivePhotoMediaAdapter {
                 }
                 // This queue also owns cache invalidation, so refresh cannot
                 // delete the originals between validation and snapshot creation.
-                let snapshot = try MediaPreviewSnapshot(value: cached.value, stillPath: stillPath, videoPath: videoPath)
+                let snapshot = try cached.previewSnapshot()
                 DispatchQueue.main.async {
                     guard !self.disposed else { return }
                     guard !self.captureCoordinator.isCapturing, self.presenter() === host, host.presentedViewController == nil, !self.previewPresented else {

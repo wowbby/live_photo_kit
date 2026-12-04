@@ -7,6 +7,22 @@ import UniformTypeIdentifiers
     static func main() throws {
         let options = CurrentAlbumImageExport.options()
         precondition(options.version == .current && options.deliveryMode == .highQualityFormat && options.isNetworkAccessAllowed)
+        let live = CurrentAlbumMediaExport.liveOptions()
+        precondition(live.version == .current && live.deliveryMode == .highQualityFormat && live.isNetworkAccessAllowed)
+        let video = CurrentAlbumMediaExport.videoOptions()
+        precondition(video.version == .current && video.deliveryMode == .highQualityFormat && video.isNetworkAccessAllowed)
+        let pair = CurrentAlbumMediaExport.pairIndices
+        precondition(pair([.photo, .pairedVideo])! == (0, 1))
+        precondition(pair([.pairedVideo, .fullSizePairedVideo, .photo, .fullSizePhoto])! == (3, 1))
+        precondition(pair([.photo, .pairedVideo, .fullSizePhoto]) == nil)
+        precondition(pair([.photo, .fullSizePairedVideo]) == nil)
+        precondition(pair([.photo, .photo, .pairedVideo]) == nil)
+        precondition(pair([.photo]) == nil)
+        let mayCopy = CurrentAlbumMediaExport.mayCopyCurrentVideo
+        precondition(mayCopy([.video], [], .video))
+        precondition(!mayCopy([.video, .adjustmentData, .fullSizeVideo], [], .video))
+        precondition(!mayCopy([.video], .videoHighFrameRate, .video))
+        precondition(!mayCopy([.video], [], .videoLooping))
         let date = Date(timeIntervalSinceReferenceDate: 800_000_000)
         func version(_ date: Date?, _ width: Int = 8) -> String? {
             CurrentAlbumImageExport.sourceVersion(modificationDate: date, width: width, height: 4)
@@ -37,6 +53,6 @@ import UniformTypeIdentifiers
         let info = CGImageSourceCopyPropertiesAtIndex(image, 0, nil)! as NSDictionary
         precondition((info[kCGImagePropertyOrientation] as? NSNumber)?.uint32Value == CGImagePropertyOrientation.right.rawValue)
         precondition(CurrentAlbumImageExport.orientedData(Data(), orientation: .up) == nil)
-        print("PASS: Photos current representation, private draft scope, orientation preservation")
+        print("PASS: Photos current rendition, live-pair consistency, unadjusted video copy, private draft and orientation")
     }
 }

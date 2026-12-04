@@ -310,6 +310,7 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
         : _ReviewMediaBridge(bridge, {
             for (final item in initialSelection)
               if (item._media?.metadata['source'] == 'currentAlbumImage' ||
+                  item._media?.metadata['source'] == 'currentAlbumMedia' ||
                   item._selected?.capture != null)
                 item.sourceId: item._media!,
           });
@@ -458,6 +459,9 @@ void _validateAlbumItem(PhotoItem item, PhotoPickerOptions options) {
 }
 
 Iterable<String> _draftPaths(SelectedAsset asset, MediaAsset media) sync* {
+  if (media.metadata['source'] == 'currentAlbumMedia') {
+    yield* media.resources.map((resource) => resource.path);
+  }
   if (media.metadata['source'] == 'currentAlbumImage' &&
       media.stillPath != null) {
     yield media.stillPath!;

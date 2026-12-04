@@ -92,8 +92,13 @@ This limits concurrent files per confirmed selection. Each live photo contribute
 two files. Speculative ticket requests during selection have a separate limit of 3.
 
 A successful response contains HTTPS preview links in selection order.
+A selection from iOS Photos uses the current album version, including system
+crops and video trims. An album Live Photo uses the still and motion resources
+from the same current rendition. If Photos cannot supply the pair, selection
+reports a preparation error. The picker can copy an unedited local video
+directly. Photos renders trimmed videos and compositions.
 A live photo occupies one item and requires both uploads. Editing a live
-photo or switching off motion delivers the confirmed still.
+photo in the picker or switching off motion there delivers the confirmed still.
 
 ```json
 {"status":"success","items":[
@@ -113,10 +118,14 @@ Each confirmed file shares one retry across credential requests, connection
 setup, and ticket expiration. Each file waits a random 200–400 ms before
 retrying. The host can throw `const EssPreviewTicketRequestTransient()` for a
 temporary credential service failure. Credential timeouts and socket failures
-also qualify. A PUT
-connection failure before the file stream is attached reuses its ticket.
-An explicitly expired ticket is replaced. A dropped transfer, an unexpected
-PUT HTTP status (including 203 or 5xx), or an invalid storage callback ends
+also qualify. A PUT connection failure before sending the body reuses its
+ticket. The storage service decides expiration even if the device clock is
+ahead. An explicit expiration response allows the uploader to replace the ticket.
+
+File reads and writes each have a three-minute inactivity limit. A progressing
+video upload can take longer than three minutes. After sending the body, the
+client waits up to three minutes for the response headers. A dropped transfer,
+an unexpected PUT HTTP status (including 203 or 5xx), or an invalid callback ends
 the file's upload with an error. Successfully uploaded files keep their results
 during a sibling file's retry.
 

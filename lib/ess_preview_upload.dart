@@ -84,6 +84,7 @@ class EssPreviewUploader {
           options: PhotoPickerOptions(
               maxCount: maxCount,
               albumMode: mode,
+              currentIOSAlbumMedia: true,
               embeddedInHostRoute: embeddedInHostRoute)),
     );
   }

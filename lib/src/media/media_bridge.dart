@@ -125,9 +125,11 @@ class MediaBridge {
   Future<SelectedAsset?>? _capturePending;
   bool originalSelected = false;
   late var _currentImages = CurrentAlbumImageReads(_exportAlbumImage);
+  bool get _currentIOSMedia =>
+      platform == 'ios' && options.currentIOSAlbumMedia;
   bool get preloadsCurrentAlbumImages =>
       options.embeddedInHostRoute &&
-      options.currentAlbumImages &&
+      (options.currentAlbumImages || _currentIOSMedia) &&
       platform == 'ios';
 
   void preloadCurrentAlbumImages(Iterable<String> ids, {required bool paused}) {
@@ -546,7 +548,7 @@ class MediaBridge {
   /// selection; this never walks the album or drains the entire selected batch.
   /// Empty selection clears queued work without canceling a shared native read.
   void preloadSelection(Iterable<String> assetIds) {
-    if (options.currentAlbumImages) return;
+    if (options.currentAlbumImages || _currentIOSMedia) return;
     final selected = assetIds.where((id) => id.isNotEmpty).toSet();
     if (selected.length == _preloadSelected.length &&
         selected.containsAll(_preloadSelected)) {
@@ -616,13 +618,17 @@ class MediaBridge {
   }
 
   Future<MediaAsset> inspect(String id, {bool refresh = false}) async {
-    if (options.currentAlbumImages &&
-        const {'ios', 'android'}.contains(platform) &&
+    if ((_currentIOSMedia ||
+            (options.currentAlbumImages &&
+                const {'ios', 'android'}.contains(platform))) &&
         !_captures.containsKey(id)) {
-      if (refresh && preloadsCurrentAlbumImages) {
+      if (refresh && (preloadsCurrentAlbumImages || _currentIOSMedia)) {
         return _currentImages.readCurrent(id, (image) async {
           final version = await _channel.invokeMethod<String>(
-              'currentAlbumImageVersion', {'assetId': id});
+              _currentIOSMedia
+                  ? 'currentAlbumMediaVersion'
+                  : 'currentAlbumImageVersion',
+              {'assetId': id});
           return version != null &&
               version == image.metadata['sourceVersion'] &&
               await _resourcesIntact(image);
@@ -642,9 +648,11 @@ class MediaBridge {
 
   Future<MediaAsset> _exportAlbumImage(String id) async {
     final root = _editDirectoryOverride!;
+    final useCurrentMedia = _currentIOSMedia;
     final writer = EditDraftStore.retainDirectory(root);
     try {
       final dir = await root.createTemp('album_image_');
+      if (useCurrentMedia) return await _exportCurrentMedia(id, dir);
       final value = await _channel.invokeMapMethod<String, dynamic>(
           'exportCurrentAlbumImage',
           {'assetId': id, 'destinationDirectory': dir.path});
@@ -695,9 +703,58 @@ class MediaBridge {
     }
   }
 
+  Future<MediaAsset> _exportCurrentMedia(String id, Directory dir) async {
+    final value = await _channel
+        .invokeMapMethod<Object?, Object?>('exportCurrentAlbumMedia', {
+      'assetId': id,
+      'destinationDirectory': dir.path,
+    });
+    if (value == null) throw StateError('无法读取相册当前版本。');
+    final media = MediaAsset.fromMap(value);
+    if (media.assetId != id ||
+        media.metadata['source'] != 'currentAlbumMedia' ||
+        !const {'still', 'video', 'livePhoto'}.contains(media.format) ||
+        !media.canExportOriginals) {
+      throw StateError('相册当前版本的资源不完整。');
+    }
+    // Photos returns canonical paths. Use the picker-owned directory spelling
+    // so the draft lease also works when the sandbox path is an OS alias.
+    final parent = await dir.resolveSymbolicLinks();
+    final paths = <String, String>{};
+    final files = <Map<String, Object?>>[];
+    for (final resource in media.resources) {
+      final path = resource.path;
+      if (!p.isAbsolute(path) ||
+          paths.containsKey(path) ||
+          await FileSystemEntity.type(path, followLinks: false) !=
+              FileSystemEntityType.file ||
+          await Directory(p.dirname(path)).resolveSymbolicLinks() != parent ||
+          await File(path).length() != resource.bytes) {
+        throw StateError('相册当前版本的文件不可用。');
+      }
+      final local = p.join(dir.path, p.basename(path));
+      paths[path] = local;
+      files.add({...resource.toMap(), 'path': local});
+    }
+    bool hasResource(String? path, String mimePrefix) =>
+        media.resources.any((resource) =>
+            resource.path == path && resource.mimeType.startsWith(mimePrefix));
+    if (!hasResource(media.stillPath, 'image/') ||
+        (media.format != 'still' && !hasResource(media.videoPath, 'video/'))) {
+      throw StateError('相册当前版本缺少预览资源。');
+    }
+    return MediaAsset.fromMap({
+      ...value,
+      'stillPath': paths[media.stillPath],
+      'videoPath': paths[media.videoPath],
+      'resources': files,
+    });
+  }
+
   /// Ask native to revalidate a known version. Android and iOS compare source
   /// metadata; unavailable and incomplete versions still receive a fresh read.
   Future<MediaAsset> inspectForSubmission(String id) {
+    if (_currentIOSMedia) return inspect(id, refresh: true);
     if (options.currentAlbumImages &&
         const {'ios', 'android'}.contains(platform)) {
       return inspect(id, refresh: preloadsCurrentAlbumImages);
@@ -856,7 +913,7 @@ class MediaBridge {
   /// Keep the exact inspected snapshot alive during copying and hashing.
   Future<T> withRetainedResources<T>(
       MediaAsset asset, Future<T> Function() action) async {
-    if (const {'camera', 'currentAlbumImage'}
+    if (const {'camera', 'currentAlbumImage', 'currentAlbumMedia'}
         .contains(asset.metadata['source'])) {
       if (!await _resourcesIntact(asset)) throw StateError('拍摄照片已失效。');
       return action(); // Managed draft sessions own this snapshot.
