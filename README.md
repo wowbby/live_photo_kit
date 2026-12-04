@@ -109,6 +109,17 @@ when a particular file failed. A successful PUT may already have created
 a temporary object even if another upload later fails. URL lifetime and
 playback compatibility depend on the service and target WebView.
 
+Each confirmed file shares one retry across credential requests, connection
+setup, and ticket expiration. Each file waits a random 200–400 ms before
+retrying. The host can throw `const EssPreviewTicketRequestTransient()` for a
+temporary credential service failure. Credential timeouts and socket failures
+also qualify. A PUT
+connection failure before the file stream is attached reuses its ticket.
+An explicitly expired ticket is replaced. A dropped transfer, an unexpected
+PUT HTTP status (including 203 or 5xx), or an invalid storage callback ends
+the file's upload with an error. Successfully uploaded files keep their results
+during a sibling file's retry.
+
 ## Host setup
 
 - Provide a Material app with Flutter localization delegates. The package requires Dart 3.6.2 or later in the Dart 3 series.

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 import 'dart:typed_data';
 
 /// The host signs GET /api/file/requrl, verifies the response and returns its
@@ -20,7 +21,28 @@ class EssPreviewTicket {
   final String _callback;
 }
 
-class EssPreviewTicketExpired implements Exception {
+sealed class _RetryableEssFailure implements Exception {
+  const _RetryableEssFailure();
+}
+
+/// A temporary credential-service failure positively identified by the host.
+/// Carries no endpoint, server response, or login details.
+final class EssPreviewTicketRequestTransient extends _RetryableEssFailure {
+  const EssPreviewTicketRequestTransient();
+
+  @override
+  String toString() => 'ESS upload credential service temporarily unavailable.';
+}
+
+/// The client could not open the connection. No request body was supplied.
+final class EssPreviewPutNotStarted extends _RetryableEssFailure {
+  const EssPreviewPutNotStarted();
+
+  @override
+  String toString() => 'ESS upload connection unavailable.';
+}
+
+class EssPreviewTicketExpired extends _RetryableEssFailure {
   const EssPreviewTicketExpired();
 
   @override
@@ -34,6 +56,7 @@ class EssPreviewTransport {
   static const String appType = '617';
   static const _connectTimeout = Duration(seconds: 10);
   static const _uploadTimeout = Duration(minutes: 3);
+  static final _jitter = Random();
 
   /// Returns the HTTPS download URL supplied by the ESS storage callback.
   Future<String> upload({
@@ -41,12 +64,25 @@ class EssPreviewTransport {
     required String mediaType,
     required String nameExtension,
     required String accessToken,
+    EssPreviewTicket? preparedTicket,
   }) async {
-    final ticket = await requestTicket(
-        mediaType: mediaType,
-        nameExtension: nameExtension,
-        accessToken: accessToken);
-    return put(file: file, ticket: ticket);
+    var ticket = preparedTicket;
+    var retried = false;
+    while (true) {
+      try {
+        ticket ??= await requestTicket(
+            mediaType: mediaType,
+            nameExtension: nameExtension,
+            accessToken: accessToken);
+        return await put(file: file, ticket: ticket);
+      } on _RetryableEssFailure catch (error) {
+        if (retried) rethrow;
+        retried = true;
+        if (error is EssPreviewTicketExpired) ticket = null;
+        await Future<void>.delayed(
+            Duration(milliseconds: 200 + _jitter.nextInt(201)));
+      }
+    }
   }
 
   /// Requires the actual extension and media type that this ticket will upload.
@@ -69,6 +105,12 @@ class EssPreviewTransport {
         'mediaType': mediaType,
         'uploadMethod': '0',
       }).timeout(_connectTimeout);
+    } on TimeoutException {
+      throw const EssPreviewTicketRequestTransient();
+    } on SocketException {
+      throw const EssPreviewTicketRequestTransient();
+    } on EssPreviewTicketRequestTransient {
+      rethrow;
     } catch (_) {
       // A host/network exception can contain the signed request or token.
       throw const HttpException('ESS upload credential request failed.');
@@ -101,7 +143,14 @@ class EssPreviewTransport {
       if (length == 0) {
         throw const FileSystemException('Empty ESS upload file.');
       }
-      final request = await client.putUrl(ticket._url).timeout(_connectTimeout);
+      final HttpClientRequest request;
+      try {
+        request = await client.putUrl(ticket._url).timeout(_connectTimeout);
+      } on SocketException {
+        throw const EssPreviewPutNotStarted();
+      } on TimeoutException {
+        throw const EssPreviewPutNotStarted();
+      }
       request.followRedirects = false;
       request.headers
           .set(HttpHeaders.contentTypeHeader, 'application/octet-stream');
@@ -137,7 +186,7 @@ class EssPreviewTransport {
         }
       }
       throw const FormatException('Invalid ESS storage callback.');
-    } on EssPreviewTicketExpired {
+    } on _RetryableEssFailure {
       rethrow;
     } catch (_) {
       // Exceptions from dart:io can include the complete signed URI.

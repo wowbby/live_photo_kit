@@ -7,7 +7,12 @@ import 'package:live_photo_kit/ess_preview_upload.dart';
 import 'package:live_photo_kit/live_photo_kit.dart';
 import 'package:live_photo_kit/src/api/photo_picker.dart'
     show createPhotoPickerResult;
-import 'package:live_photo_kit/src/ess/ess_preview_transport.dart';
+import 'package:live_photo_kit/src/ess/ess_preview_transport.dart'
+    show
+        EssPreviewTransport,
+        EssPreviewTicket,
+        EssPreviewTicketExpired,
+        EssPreviewPutNotStarted;
 import 'package:live_photo_kit/src/media/media_asset.dart';
 import 'package:live_photo_kit/src/media/media_bridge.dart';
 import 'package:live_photo_kit/src/media/photo_edit.dart';
@@ -18,6 +23,7 @@ class _RecordingTransport extends EssPreviewTransport {
       : super(requestUploadUrl: requestUploadUrl);
 
   final puts = <(String, String, String)>[];
+  final putTickets = <EssPreviewTicket>[];
   Future<void> Function(EssPreviewTicket ticket)? beforePut;
 
   @override
@@ -25,8 +31,82 @@ class _RecordingTransport extends EssPreviewTransport {
       {required File file, required EssPreviewTicket ticket}) async {
     final name = file.uri.pathSegments.last;
     puts.add((name, ticket.mediaType, ticket.nameExtension));
+    putTickets.add(ticket);
     await beforePut?.call(ticket);
     return 'https://preview.example/$name';
+  }
+}
+
+enum _PutFault { partialWrite, responseLost, status203, status503 }
+
+class _FailingClient extends Fake implements HttpClient {
+  _FailingClient(this.fault);
+  final _PutFault fault;
+  final requests = <_FailingRequest>[];
+  bool closed = false;
+
+  @override
+  set connectionTimeout(Duration? timeout) {}
+
+  @override
+  Future<HttpClientRequest> putUrl(Uri url) async {
+    final request = _FailingRequest(fault);
+    requests.add(request);
+    return request;
+  }
+
+  @override
+  void close({bool force = false}) => closed = true;
+}
+
+class _Headers extends Fake implements HttpHeaders {
+  @override
+  void set(String name, Object value, {bool preserveHeaderCase = false}) {}
+}
+
+class _FailingRequest extends Fake implements HttpClientRequest {
+  _FailingRequest(this.fault);
+  final _PutFault fault;
+  int bytesRead = 0;
+  int responseRequests = 0;
+
+  @override
+  final HttpHeaders headers = _Headers();
+  @override
+  int contentLength = 0;
+  @override
+  bool followRedirects = true;
+
+  @override
+  Future<void> addStream(Stream<List<int>> stream) async {
+    await for (final chunk in stream) {
+      bytesRead += chunk.length;
+      if (fault == _PutFault.partialWrite) {
+        throw const SocketException('connection lost after the first chunk');
+      }
+    }
+  }
+
+  @override
+  Future<HttpClientResponse> close() async {
+    responseRequests++;
+    if (fault == _PutFault.responseLost) {
+      throw TimeoutException('response lost after writing the complete body');
+    }
+    return _HttpStatusResponse(fault == _PutFault.status203 ? 203 : 503);
+  }
+}
+
+class _HttpStatusResponse extends Fake implements HttpClientResponse {
+  _HttpStatusResponse(this.statusCode);
+
+  @override
+  final int statusCode;
+
+  @override
+  Future<S> fold<S>(S initialValue, S Function(S, List<int>) combine) async {
+    const body = '{"Status":"ok","Url":"https://preview.example/object"}';
+    return combine(initialValue, utf8.encode(body));
   }
 }
 
@@ -36,16 +116,19 @@ void main() {
   late EssPreviewUploader uploader;
   late List<Map<String, String>> requests;
   late Completer<void> firstRequest;
+  Future<void> Function(Map<String, String>)? beforeSigning;
   var token = 'test-user-token';
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('ess-preview-test-');
     token = 'test-user-token';
     requests = [];
+    beforeSigning = null;
     firstRequest = Completer<void>();
     transport = _RecordingTransport((params) async {
       requests.add(Map.of(params));
       if (!firstRequest.isCompleted) firstRequest.complete();
+      if (beforeSigning != null) await beforeSigning!(params);
       return {
         'data': {
           'url': 'https://upload.example/object-${requests.length}',
@@ -60,9 +143,11 @@ void main() {
   tearDown(() => root.delete(recursive: true));
 
   // Resource bodies are synthetic. The fake PUT only records the delivery.
-  PreparedPhoto media(String id, PhotoKind kind, {bool edit = false}) {
+  PreparedPhoto media(String id, PhotoKind kind,
+      {bool edit = false, int videoBytes = 1}) {
     final image = File('${root.path}/$id.jpg')..writeAsBytesSync([1]);
-    final video = File('${root.path}/$id.mov')..writeAsBytesSync([2]);
+    final video = File('${root.path}/$id.mov')
+      ..writeAsBytesSync(List.filled(videoBytes, 2));
     final copy = File('${root.path}/$id-edit.png')..writeAsBytesSync([3]);
     return PreparedPhoto(
         selected: SelectedAsset(
@@ -101,7 +186,7 @@ void main() {
                 'name': '$id.mov',
                 'role': 'pairedVideo',
                 'mimeType': 'video/quicktime',
-                'bytes': 1,
+                'bytes': videoBytes,
                 'isOriginal': true,
               }
           ],
@@ -426,6 +511,212 @@ void main() {
     expect(requests.where((r) => r['mediaType'] == '3'), hasLength(2));
     expect(transport.puts.where((p) => p.$2 == '0'), hasLength(1));
   });
+
+  test('confirmed signing retries a transient error with the same parameters',
+      () async {
+    beforeSigning = (_) async {
+      if (requests.length == 1) throw const EssPreviewTicketRequestTransient();
+    };
+    final picked = selection([media('single', PhotoKind.still)]);
+    final result =
+        await uploader.chooseMediaAndUploadToEss(pick: () async => picked);
+    expect(result, {
+      'status': 'success',
+      'items': [
+        {'kind': 'still', 'imageUrl': 'https://preview.example/single.jpg'}
+      ],
+    });
+    expect(requests, hasLength(2));
+    expect(requests.last, requests.first);
+    expect(transport.puts, [('single.jpg', '0', 'jpg')]);
+    expect(picked.isDisposed, isTrue);
+  });
+
+  test('a failed prefetch leaves the confirmed file its own retry', () async {
+    final pick = Completer<PhotoPickerResult>();
+    beforeSigning = (_) async {
+      if (requests.length < 3) {
+        throw TimeoutException('test credential timeout');
+      }
+    };
+    final pending = uploader.chooseMediaAndUploadToEss(
+        pick: () => pick.future,
+        prefetch: const [EssPreviewHint(mimeType: 'image/jpeg', count: 1)]);
+    await firstRequest.future;
+    pick.complete(selection([media('speculative', PhotoKind.still)]));
+    expect((await pending)['status'], 'success');
+    expect(requests, hasLength(3));
+    expect(
+        requests.every((params) => params['nameExtension'] == 'jpg'), isTrue);
+    expect(transport.puts, [('speculative.jpg', '0', 'jpg')]);
+  });
+
+  test('reconnects the live video with its ticket after its image succeeded',
+      () async {
+    final serial = EssPreviewUploader.withTransport(
+        transport: transport,
+        getAccessToken: () async => token,
+        maxConcurrentUploads: 1);
+    transport.beforePut = (ticket) async {
+      if (ticket.mediaType == '3' && transport.puts.length == 2) {
+        throw const EssPreviewPutNotStarted();
+      }
+    };
+    final result = await serial.chooseMediaAndUploadToEss(
+        pick: () async => selection([media('pair', PhotoKind.live)]));
+    expect(requests.map((p) => p['nameExtension']), ['jpg', 'mov']);
+    expect(transport.puts, [
+      ('pair.jpg', '0', 'jpg'),
+      ('pair.mov', '3', 'mov'),
+      ('pair.mov', '3', 'mov'),
+    ]);
+    expect(transport.putTickets.last, same(transport.putTickets[1]));
+    expect(result, {
+      'status': 'success',
+      'items': [
+        {
+          'kind': 'live',
+          'imageUrl': 'https://preview.example/pair.jpg',
+          'videoUrl': 'https://preview.example/pair.mov'
+        }
+      ],
+    });
+  });
+
+  test('each file in a live pair has its own retry budget', () async {
+    var imageSignatures = 0;
+    var videoPuts = 0;
+    beforeSigning = (params) async {
+      if (params['nameExtension'] == 'jpg' && ++imageSignatures == 1) {
+        throw const EssPreviewTicketRequestTransient();
+      }
+    };
+    transport.beforePut = (ticket) async {
+      if (ticket.nameExtension == 'mov' && ++videoPuts == 1) {
+        throw const EssPreviewPutNotStarted();
+      }
+    };
+    final result = await uploader.chooseMediaAndUploadToEss(
+        pick: () async => selection([media('both', PhotoKind.live)]));
+    expect(result, {
+      'status': 'success',
+      'items': [
+        {
+          'kind': 'live',
+          'imageUrl': 'https://preview.example/both.jpg',
+          'videoUrl': 'https://preview.example/both.mov'
+        }
+      ]
+    });
+    expect(requests.map((p) => p['nameExtension']),
+        unorderedEquals(['jpg', 'jpg', 'mov']));
+    expect(transport.puts.map((p) => p.$1),
+        unorderedEquals(['both.jpg', 'both.mov', 'both.mov']));
+    final videoTickets =
+        transport.putTickets.where((t) => t.nameExtension == 'mov').toList();
+    expect(videoTickets.last, same(videoTickets.first));
+  });
+
+  test('signing and connection share one extra attempt per physical file',
+      () async {
+    beforeSigning = (_) async {
+      if (requests.length == 1) throw const SocketException('unreachable');
+    };
+    transport.beforePut = (_) async => throw const EssPreviewPutNotStarted();
+    final picked = selection([media('shared-budget', PhotoKind.still)]);
+    final result =
+        await uploader.chooseMediaAndUploadToEss(pick: () async => picked);
+    expect(result, {
+      'status': 'error',
+      'code': 'uploadFailed',
+      'index': 0,
+      'role': 'image'
+    });
+    expect(requests, hasLength(2));
+    expect(transport.putTickets, hasLength(1));
+    expect(picked.isDisposed, isTrue);
+  });
+
+  for (final expiredFirst in [true, false]) {
+    test('expiry and connection share one retry (expired first: $expiredFirst)',
+        () async {
+      transport.beforePut = (_) async {
+        if ((transport.putTickets.length == 1) == expiredFirst) {
+          throw const EssPreviewTicketExpired();
+        }
+        throw const EssPreviewPutNotStarted();
+      };
+      final result = await uploader.chooseMediaAndUploadToEss(
+          pick: () async =>
+              selection([media('shared-budget', PhotoKind.video)]));
+      expect(result, {
+        'status': 'error',
+        'code': 'uploadFailed',
+        'index': 0,
+        'role': 'video'
+      });
+      expect(requests, hasLength(expiredFirst ? 2 : 1));
+      expect(transport.putTickets, hasLength(2));
+      expect(identical(transport.putTickets.first, transport.putTickets.last),
+          !expiredFirst);
+    });
+  }
+
+  for (final transient in [true, false]) {
+    test(
+        'persistent signing error is requested ${transient ? 'twice' : 'once'}',
+        () async {
+      beforeSigning = (_) async {
+        if (transient) throw TimeoutException('test-user-token');
+        throw const HttpException('invalid login test-user-token');
+      };
+      final result = await uploader.chooseMediaAndUploadToEss(
+          pick: () async => selection([media('rejected', PhotoKind.video)]));
+      expect(result, {
+        'status': 'error',
+        'code': 'uploadFailed',
+        'index': 0,
+        'role': 'video'
+      });
+      expect(requests, hasLength(transient ? 2 : 1));
+      expect(transport.puts, isEmpty);
+    });
+  }
+
+  for (final fault in _PutFault.values) {
+    test('never replays a PUT after ${fault.name}', () async {
+      const bodyBytes = 256 * 1024;
+      final client = _FailingClient(fault);
+      final picked = selection(
+          [media('ambiguous', PhotoKind.video, videoBytes: bodyBytes)]);
+      final realTransport = EssPreviewUploader(
+          requestUploadUrl: transport.requestUploadUrl,
+          getAccessToken: () async => token);
+      final result = await HttpOverrides.runZoned(
+          () =>
+              realTransport.chooseMediaAndUploadToEss(pick: () async => picked),
+          createHttpClient: (_) => client);
+      expect(result, {
+        'status': 'error',
+        'code': 'uploadFailed',
+        'index': 0,
+        'role': 'video'
+      });
+      expect(requests, hasLength(1));
+      expect(client.requests, hasLength(1));
+      final request = client.requests.single;
+      expect(request.contentLength, bodyBytes);
+      if (fault == _PutFault.partialWrite) {
+        expect(request.bytesRead, inInclusiveRange(1, bodyBytes - 1));
+        expect(request.responseRequests, 0);
+      } else {
+        expect(request.bytesRead, bodyBytes);
+        expect(request.responseRequests, 1);
+      }
+      expect(client.closed, isTrue);
+      expect(picked.isDisposed, isTrue);
+    });
+  }
 
   test('a failed pair returns only an error and does not leak request details',
       () async {

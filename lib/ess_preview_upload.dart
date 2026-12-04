@@ -11,7 +11,8 @@ import 'live_photo_kit.dart';
 import 'src/ess/ess_preview_transport.dart';
 import 'src/media/media_file_extension.dart';
 
-export 'src/ess/ess_preview_transport.dart' show EssUploadUrlRequester;
+export 'src/ess/ess_preview_transport.dart'
+    show EssUploadUrlRequester, EssPreviewTicketRequestTransient;
 
 /// An estimate of physical files in one format, used only for pre-signing.
 class EssPreviewHint {
@@ -275,12 +276,11 @@ class _TicketPool {
     final reserved = token == _token && queue != null && queue.isNotEmpty
         ? await queue.removeFirst()
         : null;
-    final ticket = reserved ?? await _request(mime, token);
-    try {
-      return await transport.put(file: file, ticket: ticket);
-    } on EssPreviewTicketExpired {
-      // This credential was rejected/expired, so this object can be retried.
-      return transport.put(file: file, ticket: await _request(mime, token));
-    }
+    return transport.upload(
+        file: file,
+        mediaType: mime.startsWith('image/') ? '0' : '3',
+        nameExtension: mediaFileExtension(mime)!,
+        accessToken: token,
+        preparedTicket: reserved);
   }
 }
