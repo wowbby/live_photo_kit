@@ -2,11 +2,14 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:live_photo_kit/ess_preview_upload.dart';
 import 'package:live_photo_kit/live_photo_kit.dart';
 import 'package:live_photo_kit/src/api/photo_picker.dart'
     show createPhotoPickerResult;
+import 'package:live_photo_kit/src/ess/ess_picker_options.dart';
 import 'package:live_photo_kit/src/ess/ess_preview_transport.dart'
     show
         EssPreviewTransport,
@@ -215,6 +218,52 @@ void main() {
 
   PhotoPickerResult selection(List<PreparedPhoto> media) =>
       createPhotoPickerResult(media, MediaBridge());
+
+  testWidgets('invalid H5 editing options never open the album or prefetch',
+      (tester) async {
+    await tester.pumpWidget(const SizedBox());
+    final context = tester.element(find.byType(SizedBox));
+    var albumCalls = 0;
+    const channel = MethodChannel('live_photo_kit/media');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(channel,
+        (call) async {
+      albumCalls++;
+      throw PlatformException(code: 'permission_denied');
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, null));
+    for (final flags in [
+      {'allowEditing': false, 'requireCropOnConfirm': true},
+      for (final key in ['allowEditing', 'requireCropOnConfirm'])
+        for (final bad in [null, 'true', 1, 0]) {key: bad},
+    ]) {
+      final result = await uploader.handleH5Call(context, {
+        ...flags,
+        'prefetch': [
+          {'mimeType': 'image/jpeg', 'count': 1}
+        ]
+      });
+      expect(result, {'status': 'error', 'code': 'invalidArgument'},
+          reason: '$flags');
+    }
+    expect(albumCalls, 0);
+    expect(requests, isEmpty);
+  });
+
+  test('maps each H5 editing mode to picker behavior for this call', () {
+    for (final (flags, canEdit, needsStillCrop) in [
+      (<String, dynamic>{}, true, false),
+      ({'allowEditing': false}, false, false),
+      ({'allowEditing': true, 'requireCropOnConfirm': false}, true, false),
+      ({'requireCropOnConfirm': true}, true, true),
+    ]) {
+      final options = parseEssPickerOptions(flags, embeddedInHostRoute: true)!;
+      expect(options.allowEditing, canEdit);
+      expect(options.requireStillCropOnConfirm, needsStillCrop);
+      // The legacy crop flow also edits motion photos.
+      expect(options.requireCropOnConfirm, isFalse);
+    }
+  });
 
   test('the host configures an upload limit of 1 through 18', () {
     EssPreviewUploader make(int limit) => EssPreviewUploader(

@@ -21,6 +21,7 @@ class PhotoPickerOptions {
       this.embeddedInHostRoute = false,
       this.showOriginalChoice = false,
       this.requireCropOnConfirm = false,
+      this.requireStillCropOnConfirm = false,
       this.selectionEnabled = true,
       this.allowExtendedLimits = false,
       this.ohosAlbumRequestId,
@@ -49,6 +50,11 @@ class PhotoPickerOptions {
   /// Use the current Photos rendition for stills, paired Live Photos and videos.
   final bool currentIOSAlbumMedia;
   final bool showOriginalChoice, requireCropOnConfirm, selectionEnabled;
+
+  /// Start in crop mode on confirmation of each unedited ordinary still photo.
+  /// Requires [allowEditing].
+  /// Live photos, videos and previously accepted static copies retain their delivery.
+  final bool requireStillCropOnConfirm;
 
   /// Allow a host with an existing larger selection or recording limit to pass it through.
   final bool allowExtendedLimits;

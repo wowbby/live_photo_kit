@@ -8,6 +8,7 @@ import 'dart:io';
 import 'package:flutter/widgets.dart';
 
 import 'live_photo_kit.dart';
+import 'src/ess/ess_picker_options.dart';
 import 'src/ess/ess_preview_transport.dart';
 import 'src/media/media_file_extension.dart';
 
@@ -51,15 +52,10 @@ class EssPreviewUploader {
   Future<Map<String, Object?>> handleH5Call(
       BuildContext context, Map<String, dynamic> arguments,
       {bool embeddedInHostRoute = false}) async {
-    final maxCount = arguments['maxCount'] ?? 9;
-    final types = arguments['mediaTypes'] ?? ['photo', 'video'];
+    final options = parseEssPickerOptions(arguments,
+        embeddedInHostRoute: embeddedInHostRoute);
     final hints = arguments['prefetch'] ?? [];
-    if (maxCount is! int ||
-        types is! List ||
-        types.isEmpty ||
-        types.any((v) => v != 'photo' && v != 'video') ||
-        hints is! List ||
-        hints.length > 18) {
+    if (options == null || hints is! List || hints.length > 18) {
       return _error('invalidArgument');
     }
     final prefetch = <EssPreviewHint>[];
@@ -72,20 +68,10 @@ class EssPreviewUploader {
       prefetch.add(
           EssPreviewHint(mimeType: hint['mimeType'], count: hint['count']));
     }
-    final mode = !types.contains('photo')
-        ? PhotoMediaMode.videoOnly
-        : types.contains('video')
-            ? PhotoMediaMode.photoAndVideo
-            : PhotoMediaMode.photoOnly;
     return chooseMediaAndUploadToEss(
-      maxCount: maxCount,
+      maxCount: options.maxCount,
       prefetch: prefetch,
-      pick: () => PhotoPicker.open(context,
-          options: PhotoPickerOptions(
-              maxCount: maxCount,
-              albumMode: mode,
-              currentIOSAlbumMedia: true,
-              embeddedInHostRoute: embeddedInHostRoute)),
+      pick: () => PhotoPicker.open(context, options: options),
     );
   }
 

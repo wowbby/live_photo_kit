@@ -222,6 +222,10 @@ Future<PhotoPickerResult> capturePhotoResult(MediaBridge bridge,
 }
 
 void _validateOptions(PhotoPickerOptions options) {
+  if (options.requireStillCropOnConfirm && !options.allowEditing) {
+    throw const PhotoKitException(
+        PhotoKitErrorCode.invalidArgument, '启用静态照片确认裁剪时必须允许编辑。');
+  }
   if (options.maxCount < 1 ||
       (!options.allowExtendedLimits && options.maxCount > 9) ||
       options.confirmText.trim().isEmpty) {
@@ -329,7 +333,14 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
             bridge: operationBridge,
             onProgress: bridge.preparation.advance,
             checkCancelled: bridge.preparation.checkCancelled);
-        final protected = await originals.protect(photos, bridge);
+        var protected = await originals.protect(photos, bridge);
+        if (options.requireStillCropOnConfirm) {
+          if (!context.mounted) throw const PhotoPreparationCancelled();
+          final cropped = await android_album.confirmStillPhotoCrops(
+              context, operationBridge, protected);
+          if (cropped == null) throw const PhotoPreparationCancelled();
+          protected = cropped;
+        }
         candidate =
             createPhotoPickerResult(protected, bridge, drafts: candidates);
         candidate._lifetime!.originals = originals;

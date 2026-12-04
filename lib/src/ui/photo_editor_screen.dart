@@ -20,12 +20,14 @@ class PhotoEditorScreen extends StatefulWidget {
     required this.selected,
     required this.original,
     this.initialEdit,
+    this.startInCropMode = false,
   });
 
   final MediaBridge bridge;
   final SelectedAsset selected;
   final MediaAsset original;
   final PhotoEditResult? initialEdit;
+  final bool startInCropMode;
 
   @override
   State<PhotoEditorScreen> createState() => _PhotoEditorScreenState();
@@ -58,6 +60,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
   @override
   void initState() {
     super.initState();
+    if (widget.startInCropMode) _tool = _Tool.crop;
     _gridOpacity = AnimationController(
         vsync: this, duration: const Duration(milliseconds: 320));
     _load();

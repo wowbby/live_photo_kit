@@ -65,19 +65,29 @@ final reply = await uploader.handleH5Call(context, arguments,
 
 `embeddedInHostRoute` defaults to false. On OpenHarmony the host must also
 mount the picker overlay described below. A call can select 1–9 media items.
-Photos include both stills and live photos. H5 can supply only `maxCount` and
-`mediaTypes`, or include per-format estimates when known.
+Photos include both stills and live photos. H5 can also set the editing
+options for this call and supply per-format estimates when known.
 
 ```json
 {
   "maxCount": 2,
   "mediaTypes": ["photo", "video"],
+  "allowEditing": true,
+  "requireCropOnConfirm": false,
   "prefetch": [
     {"mimeType": "image/jpeg", "count": 2},
     {"mimeType": "video/quicktime", "count": 1}
   ]
 }
 ```
+
+`allowEditing` defaults to `true` and controls the photo editing tools.
+`requireCropOnConfirm` defaults to `false`. Set it to `true` to open
+the crop tool for each unedited still photo at confirmation. The user can
+adjust the crop or accept the full frame. Live photos
+retain their paired resources and videos skip the crop step. Cancelling the
+crop returns to the selection. Both options take JSON booleans. Disabling
+editing while requiring a crop returns `invalidArgument` before selection.
 
 Each ticket uses `appType=617`, the media type and its canonical filename
 extension. A format estimate counts files. For example, one live photo can
