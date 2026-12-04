@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+import '../media/photo_preparation.dart';
 
 /// The picker owns its surfaces. Never change the host application's theme.
 abstract final class MediaStyle {
@@ -129,6 +132,81 @@ class CancelPickerConfirmation extends StatelessWidget {
         onPressed: onPressed,
         child: const Text('取消', semanticsLabel: '取消本次提交'),
       );
+}
+
+/// The alternate action bar stays inside the picker and leaves the album visible.
+class UploadConfirmationBar extends StatelessWidget {
+  const UploadConfirmationBar({
+    super.key,
+    required this.progress,
+    required this.onCancel,
+    this.indicatorBuilder,
+  });
+  final PhotoPreparation progress;
+  final VoidCallback onCancel;
+  final WidgetBuilder? indicatorBuilder;
+
+  @override
+  Widget build(BuildContext context) {
+    final family = Theme.of(context).platform == TargetPlatform.android
+        ? 'SourceHanSansCN'
+        : 'PingFang SC';
+    return Align(
+      heightFactor: 1,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(13),
+          child: BackdropFilter(
+            filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+            child: Material(
+              color: const Color(0x99000000),
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(18, 16, 18, 4),
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  ExcludeSemantics(
+                      child: SizedBox.square(
+                    dimension: 28,
+                    child: indicatorBuilder?.call(context) ??
+                        const CircularProgressIndicator(
+                            strokeWidth: 2.5, color: Colors.white),
+                  )),
+                  const SizedBox(height: 10),
+                  Semantics(
+                      liveRegion: true,
+                      child: Text(
+                        progress.label,
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                            fontFamily: family,
+                            fontWeight: FontWeight.w400,
+                            color: Colors.white,
+                            fontSize: 16),
+                      )),
+                  TextButton(
+                    key: const Key('picker-cancel-upload'),
+                    style: TextButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      disabledForegroundColor: Colors.white60,
+                      side: const BorderSide(color: Colors.white54),
+                      shape: const StadiumBorder(),
+                      minimumSize: const Size(96, 36),
+                      textStyle: TextStyle(
+                          fontFamily: family,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w400),
+                    ),
+                    onPressed: progress.isCancelled ? null : onCancel,
+                    child: const Text('取消上传'),
+                  ),
+                ]),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Album and review actions move onto separate rows when their native-size

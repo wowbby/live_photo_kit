@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -110,6 +111,50 @@ class _Selection extends MediaBridge {
   }
 }
 
+class _OpenAlbum extends _Selection {
+  _OpenAlbum(Directory dir, File still, File video)
+      : super(dir, 'ios', 'livePhoto', still, video);
+
+  final route = Completer<List<SelectedAsset>?>();
+  final ready = Completer<void>();
+  late Future<void> Function(List<SelectedAsset>) confirm;
+  final versions = <String, String>{};
+  int retained = 0;
+
+  @override
+  Future<List<SelectedAsset>?> pick(
+      BuildContext context, List<SelectedAsset> selected,
+      {int maxAssets = 9,
+      String completionLabel = '完成',
+      bool enableCamera = false,
+      bool saveCapturedToAlbum = false,
+      Future<void> Function(List<SelectedAsset>)? onConfirm}) async {
+    confirm = onConfirm!;
+    ready.complete();
+    return route.future;
+  }
+
+  @override
+  Future<MediaAsset> inspectForSubmission(String id) async =>
+      MediaAsset.fromMap({
+        ...(await super.inspectForSubmission(id)).toMap(),
+        'metadata': {
+          if (versions.containsKey(id)) 'sourceVersion': versions[id]
+        }
+      });
+
+  @override
+  Future<T> withRetainedResources<T>(
+      MediaAsset asset, Future<T> Function() action) async {
+    retained++;
+    try {
+      return await action();
+    } finally {
+      retained--;
+    }
+  }
+}
+
 void main() {
   late Directory root;
   late File image, movie;
@@ -155,6 +200,173 @@ void main() {
             (error) => error.code, 'code', PhotoKitErrorCode.invalidArgument)));
     expect(bridge.inspections, isEmpty);
     expect(find.byType(PhotoEditorScreen), findsNothing);
+  });
+
+  testWidgets(
+      'upload retries keep completed crops and recheck each current source',
+      (tester) async {
+    late BuildContext context;
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (value) {
+      context = value;
+      return const Scaffold();
+    })));
+    await tester.runAsync(() async {
+      // A trailing byte lets the test change PNG contents without changing its size.
+      await image.writeAsBytes([0], mode: FileMode.append);
+      final bridge = _OpenAlbum(root, image, movie)
+        ..versions['a'] = 'version-1';
+      final files = <List<String>>[];
+      final picker = openUploadingPhotoPicker(context,
+          options: const PhotoPickerOptions(requireStillCropOnConfirm: true),
+          bridge: bridge, uploadSelection: (items, activity) async {
+        expect(activity.isUploading, true);
+        expect(bridge.retained, items.length);
+        files.add(items.map((i) => i.deliveryFiles.single.path).toList());
+        if (files.length <= 2) throw StateError('retry');
+      });
+      await bridge.ready.future;
+      const initial = [
+        SelectedAsset(id: 'a', name: 'a'),
+        SelectedAsset(id: 'b', name: 'b'),
+      ];
+      Future<void> editor(String id, {bool cancel = false}) async {
+        final done = find.byKey(const Key('editor-apply')).hitTestable();
+        await wait(tester, () {
+          final shown = find.byType(PhotoEditorScreen).evaluate().lastOrNull;
+          if (shown == null ||
+              (shown.widget as PhotoEditorScreen).selected.id != id) {
+            return false;
+          }
+          final route = ModalRoute.of(shown);
+          return route?.isCurrent == true &&
+              route?.animation?.isCompleted == true &&
+              done.evaluate().length == 1 &&
+              tester.widget<TextButton>(done).onPressed != null;
+        });
+        await tester.tap(cancel
+            ? find.byKey(const Key('editor-cancel')).hitTestable()
+            : done);
+      }
+
+      final cancelled = expectLater(
+          bridge.confirm(initial), throwsA(isA<PhotoPreparationCancelled>()));
+      await editor('a');
+      await editor('b', cancel: true);
+      await cancelled;
+      expect(files, isEmpty);
+      final failed = expectLater(
+          bridge.confirm(initial), throwsA(isA<PhotoKitException>()));
+      // The first crop survived cancelling the second.
+      await editor('b');
+      await wait(tester, () => files.isNotEmpty);
+      await failed;
+
+      // A Photos version change invalidates even an identical byte rendition.
+      bridge.versions['a'] = 'version-2';
+      final again = expectLater(
+          bridge.confirm(initial), throwsA(isA<PhotoKitException>()));
+      await editor('a');
+      await wait(tester, () => files.length == 2);
+      await again;
+      expect(files[0][0], isNot(files[1][0]));
+      expect(files[0][1], files[1][1]);
+
+      // New preview edits take precedence. A source with no version may be
+      // replaced in-place; the editor hashes the source each time it renders.
+      final changed = await image.readAsBytes();
+      changed.last = 1;
+      await image.writeAsBytes(changed);
+      final last = [
+        initial[0].withEdit(bridge.copy('a')),
+        initial[1],
+        const SelectedAsset(id: 'new', name: 'new')
+      ];
+      final success = bridge.confirm(last);
+      await editor('b');
+      await editor('new');
+      await wait(tester, () => files.length == 3);
+      await success;
+      bridge.route.complete(last);
+      final result = await picker;
+      expect(result.isCancelled, false);
+      expect(files.last.first, image.path);
+      expect(files.last[1], isNot(files[1][1]));
+      expect(result.items.map((i) => i.sourceId), ['a', 'b', 'new']);
+      await result.dispose();
+      expect(bridge.retained, 0);
+    });
+  });
+
+  testWidgets('removing the album while cropping closes only its active editor',
+      (tester) async {
+    late BuildContext context;
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (value) {
+      context = value;
+      return const Scaffold();
+    })));
+    await tester.runAsync(() async {
+      final bridge = _OpenAlbum(root, image, movie);
+      var uploads = 0;
+      final picker = openUploadingPhotoPicker(context,
+          bridge: bridge,
+          options: const PhotoPickerOptions(requireStillCropOnConfirm: true),
+          uploadSelection: (_, __) async {
+        uploads++;
+      });
+      await bridge.ready.future;
+      final attempt = expectLater(
+          bridge.confirm([const SelectedAsset(id: 'still', name: 'still')]),
+          throwsA(isA<PhotoPreparationCancelled>()));
+      await wait(
+          tester, () => find.byType(PhotoEditorScreen).evaluate().isNotEmpty);
+      bridge.route.complete(null);
+      await wait(
+          tester, () => find.byType(PhotoEditorScreen).evaluate().isEmpty);
+      await attempt;
+      expect((await picker).isCancelled, true);
+      expect(uploads, 0);
+      expect(bridge.retained, 0);
+      expect(context.mounted, true);
+    });
+  });
+
+  testWidgets('route exit cancels an active upload and awaits its file readers',
+      (tester) async {
+    late BuildContext context;
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (value) {
+      context = value;
+      return const Scaffold();
+    })));
+    await tester.runAsync(() async {
+      final bridge = _OpenAlbum(root, image, movie);
+      final reading = Completer<void>();
+      final drained = Completer<void>();
+      var closed = false;
+      final picker = openUploadingPhotoPicker(context,
+          bridge: bridge, options: const PhotoPickerOptions(),
+          uploadSelection: (_, activity) async {
+        reading.complete();
+        await drained.future;
+        // A late success cannot win after the route has been removed.
+      }).whenComplete(() => closed = true);
+      await bridge.ready.future;
+      final attempt = expectLater(
+          bridge.confirm([const SelectedAsset(id: 'still', name: 'still')]),
+          throwsA(isA<PhotoPreparationCancelled>()));
+      await reading.future;
+      final session = await bridge.editDirectory();
+      final cancelled = bridge.preparation.whenCancelled!;
+      bridge.route.complete(null);
+      await cancelled;
+      expect(closed, false);
+      expect(bridge.retained, 1);
+      expect(session.existsSync(), true);
+      drained.complete();
+      await attempt;
+      expect((await picker).isCancelled, true);
+      expect(bridge.retained, 0);
+      expect(session.existsSync(), false);
+    });
   });
 
   for (final (platform, format) in [

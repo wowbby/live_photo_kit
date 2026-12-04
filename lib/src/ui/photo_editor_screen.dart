@@ -145,10 +145,15 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
       _error = null;
     });
     try {
-      final result = await _service.render(
-          asset: widget.original,
+      final bridge = widget.bridge;
+      final original = widget.original;
+      Future<PhotoEditResult> render() async => _service.render(
+          asset: original,
           recipe: _recipe,
-          directory: await widget.bridge.editDirectory());
+          directory: await bridge.editDirectory());
+      final result = bridge.preparation.isUploading
+          ? await bridge.withRetainedResources(original, render)
+          : await render();
       if (mounted) Navigator.pop(context, result);
     } catch (error) {
       if (mounted) {

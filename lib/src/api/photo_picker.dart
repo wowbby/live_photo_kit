@@ -245,6 +245,17 @@ void _validateOptions(PhotoPickerOptions options) {
   }
 }
 
+/// Keep this picker open while its prepared files are being uploaded.
+Future<PhotoPickerResult> openUploadingPhotoPicker(BuildContext context,
+        {required PhotoPickerOptions options,
+        MediaBridge? bridge,
+        required Future<void> Function(List<PhotoItem>, PhotoPreparation)
+            uploadSelection}) =>
+    openPhotoPicker(context,
+        bridge: bridge ?? PhotoPicker._bridge,
+        options: options,
+        uploadSelection: uploadSelection);
+
 /// Internal injection point; business callers use PhotoPicker.open.
 Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
     {required MediaBridge bridge,
@@ -252,6 +263,7 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
     List<PhotoItem> initialSelection = const [],
     int? reviewInitialIndex,
     Future<void> Function(List<PhotoItem>)? validateSelection,
+    Future<void> Function(List<PhotoItem>, PhotoPreparation)? uploadSelection,
     bool cameraOnly = false}) async {
   final borrowed = <_DraftBorrow>[];
   EditDraftSession? session;
@@ -319,6 +331,10 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
                 item.sourceId: item._media!,
           });
     final service = PhotoSubmissionService();
+    final confirmedCrops =
+        uploadSelection != null && options.requireStillCropOnConfirm
+            ? android_album.ConfirmedStillCrops()
+            : null;
     Future<void> prepareConfirmation(List<SelectedAsset> assets) async {
       PhotoPickerResult? candidate;
       final originals = _OriginalSnapshots();
@@ -337,7 +353,8 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
         if (options.requireStillCropOnConfirm) {
           if (!context.mounted) throw const PhotoPreparationCancelled();
           final cropped = await android_album.confirmStillPhotoCrops(
-              context, operationBridge, protected);
+              context, operationBridge, protected,
+              confirmed: confirmedCrops);
           if (cropped == null) throw const PhotoPreparationCancelled();
           protected = cropped;
         }
@@ -354,7 +371,11 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
         bridge.preparation.checkCancelled();
         await validateSelection?.call(candidate.items);
         bridge.preparation.checkCancelled();
+        if (uploadSelection != null) {
+          await uploadSelection(candidate.items, bridge.preparation);
+        }
         await prepared?.dispose();
+        bridge.preparation.checkCancelled();
         prepared = candidate;
       } catch (error) {
         if (candidate == null) {
@@ -362,6 +383,7 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
         } else {
           await candidate._lifetime!.releaseQuietly();
         }
+        if (uploadSelection != null) bridge.preparation.checkCancelled();
         if (error is PhotoPreparationCancelled) rethrow;
         throw _kitError(error, fallback: PhotoKitErrorCode.preparationFailed);
       }
@@ -374,7 +396,8 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
         throw const PhotoKitException(
             PhotoKitErrorCode.busy, '照片选择流程已关闭或正在准备。');
       }
-      bridge.preparation.begin(assets.length);
+      bridge.preparation
+          .begin(assets.length, uploading: uploadSelection != null);
       final operation = prepareConfirmation(assets);
       confirming = operation;
       try {
@@ -410,7 +433,9 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
                     completionLabel: options.confirmText,
                     onConfirm: confirm);
         final result = await route;
-        if (result == null) return const PhotoPickerResult.cancelled();
+        if (result == null || (uploadSelection != null && prepared == null)) {
+          return const PhotoPickerResult.cancelled();
+        }
         if (prepared == null) await confirm(result);
         // Prune only this visit. Previous results retain their complete snapshots.
         final keep = <String>{
@@ -427,6 +452,9 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
         return output!;
       } finally {
         closing = true;
+        if (uploadSelection != null && confirming != null) {
+          bridge.preparation.cancel();
+        }
         // A host can remove the route even while confirmation is preparing files.
         // Keep its directory and owners until that work settles, then outer
         // cleanup releases any result produced after cancellation.

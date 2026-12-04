@@ -117,12 +117,21 @@ photo in the picker or switching off motion there delivers the confirmed still.
 ]}
 ```
 
-A still item contains `kind: "still"` and `imageUrl`. Cancellation returns
-`{"status":"cancelled","items":[]}`. On failure the response contains
-`status: "error"` and an error code, with zero-based `index` and file `role`
-when a particular file failed. A successful PUT may already have created
-a temporary object even if another upload later fails. URL lifetime and
-playback compatibility depend on the service and target WebView.
+A still item contains `kind: "still"` and `imageUrl`. With `handleH5Call`, the
+album or preview stays open after confirmation. It shows “正在上传…” while the
+files are prepared and uploaded. Multiple selections show completed media
+items, counting a live photo after both files succeed. A single video shows
+the percentage written and reaches 100% when ESS confirms success. The host
+can pass its own spinner through `uploadIndicatorBuilder`.
+
+Cancelling the upload or encountering a file error leaves the selection and
+edits available for another confirmation. The original H5 call stays pending.
+Leaving the picker returns `{"status":"cancelled","items":[]}`. A failure
+that prevents opening the picker returns `status: "error"` and a code.
+Callers using the lower-level `chooseMediaAndUploadToEss(pick: ...)` receive
+file failures directly, with the zero-based item `index` and file `role`.
+Completed PUTs can leave temporary objects in ESS after cancellation or failure.
+URL lifetime and playback compatibility depend on the service and target WebView.
 
 Each confirmed file shares one retry across credential requests, connection
 setup, and ticket expiration. Each file waits a random 200–400 ms before

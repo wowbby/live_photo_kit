@@ -1,3 +1,5 @@
+import 'package:flutter/widgets.dart' show WidgetBuilder;
+
 /// Media types offered by a single entry point. Photos include live photos.
 enum PhotoMediaMode {
   photoOnly,
@@ -25,6 +27,7 @@ class PhotoPickerOptions {
       this.selectionEnabled = true,
       this.allowExtendedLimits = false,
       this.ohosAlbumRequestId,
+      this.uploadIndicatorBuilder,
       this.minRecordingDuration = Duration.zero,
       this.capturePreset,
       this.maxVideoBytes,
@@ -46,6 +49,9 @@ class PhotoPickerOptions {
 
   /// Use the current still rendition, as displayed by the system album.
   final bool currentAlbumImages;
+
+  /// Host loading artwork shown at 28 logical pixels during in-picker uploads.
+  final WidgetBuilder? uploadIndicatorBuilder;
 
   /// Use the current Photos rendition for stills, paired Live Photos and videos.
   final bool currentIOSAlbumMedia;

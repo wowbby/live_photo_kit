@@ -24,9 +24,13 @@ class _RouteObserver extends NavigatorObserver {
 
 void main() {
   for (final embedded in [true, false]) {
-    for (final video in [false, true]) {
+    for (final (video, removed) in [
+      (false, false),
+      (false, true),
+      (true, false)
+    ]) {
       testWidgets(
-          'album route and startup timing (embedded=$embedded, video=$video)',
+          'album route and startup timing (embedded=$embedded, video=$video, removed=$removed)',
           (tester) async {
         const channel = MethodChannel('com.fluttercandies/photo_manager');
         var permissions = 0, reads = 0;
@@ -75,7 +79,11 @@ void main() {
           await tester.pump(const Duration(milliseconds: 250));
           expect(reads, greaterThan(0));
         }
-        observer.navigator!.pop();
+        if (removed) {
+          observer.navigator!.removeRoute(observer.albums.single);
+        } else {
+          observer.navigator!.pop();
+        }
         await tester.pumpAndSettle();
         expect(await result, isNull);
       });

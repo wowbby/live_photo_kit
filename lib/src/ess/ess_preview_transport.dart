@@ -49,6 +49,49 @@ class EssPreviewTicketExpired extends _RetryableEssFailure {
   String toString() => 'ESS upload ticket has expired.';
 }
 
+/// Cancellation is local to one upload operation; multiple file workers may share it.
+final class EssUploadAttempt {
+  bool _cancelled = false;
+  final _onCancel = <void Function()>{};
+
+  bool get isCancelled => _cancelled;
+
+  void checkCancelled() {
+    if (_cancelled) throw const EssUploadCancelled();
+  }
+
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    for (final listener in _onCancel.toList()) {
+      listener();
+    }
+    _onCancel.clear();
+  }
+
+  /// Stops waiting for an operation whose owner may be unable to cancel it.
+  /// Its eventual result or error is still consumed.
+  Future<T> waitFor<T>(Future<T> pending) {
+    if (_cancelled) {
+      pending.ignore();
+      return Future<T>.error(const EssUploadCancelled());
+    }
+    final result = Completer<T>();
+    void cancelWait() => result.completeError(const EssUploadCancelled());
+    _onCancel.add(cancelWait);
+    pending.then<void>((value) {
+      if (_onCancel.remove(cancelWait)) result.complete(value);
+    }, onError: (Object error, StackTrace stack) {
+      if (_onCancel.remove(cancelWait)) result.completeError(error, stack);
+    });
+    return result.future;
+  }
+}
+
+final class EssUploadCancelled implements Exception {
+  const EssUploadCancelled();
+}
+
 class EssPreviewTransport {
   const EssPreviewTransport(
       {required this.requestUploadUrl,
@@ -67,22 +110,34 @@ class EssPreviewTransport {
     required String nameExtension,
     required String accessToken,
     EssPreviewTicket? preparedTicket,
+    EssUploadAttempt? attempt,
+    void Function(int sent, int total)? onProgress,
   }) async {
+    final active = attempt ?? EssUploadAttempt();
     var ticket = preparedTicket;
     var retried = false;
     while (true) {
       try {
-        ticket ??= await requestTicket(
+        active.checkCancelled();
+        ticket ??= await active.waitFor<EssPreviewTicket>(requestTicket(
             mediaType: mediaType,
             nameExtension: nameExtension,
-            accessToken: accessToken);
-        return await put(file: file, ticket: ticket);
+            accessToken: accessToken));
+        active.checkCancelled();
+        final url = await put(
+            file: file,
+            ticket: ticket,
+            attempt: active,
+            onProgress: onProgress);
+        active.checkCancelled();
+        return url;
       } on _RetryableEssFailure catch (error) {
+        active.checkCancelled();
         if (retried) rethrow;
         retried = true;
         if (error is EssPreviewTicketExpired) ticket = null;
-        await Future<void>.delayed(
-            Duration(milliseconds: 200 + _jitter.nextInt(201)));
+        await active.waitFor(Future<void>.delayed(
+            Duration(milliseconds: 200 + _jitter.nextInt(201))));
       }
     }
   }
@@ -131,40 +186,72 @@ class EssPreviewTransport {
     return EssPreviewTicket._(mediaType, nameExtension, uploadUrl, callback);
   }
 
-  Future<String> put(
-      {required File file, required EssPreviewTicket ticket}) async {
+  /// Reports bytes accepted by each completed PUT write. A newly signed PUT
+  /// restarts at zero. Only the verified storage callback completes the upload.
+  Future<String> put({
+    required File file,
+    required EssPreviewTicket ticket,
+    EssUploadAttempt? attempt,
+    void Function(int sent, int total)? onProgress,
+  }) async {
+    final active = attempt ?? EssUploadAttempt();
+    active.checkCancelled();
     final client = HttpClient()..connectionTimeout = _connectTimeout;
+    void closeClient() => client.close(force: true);
+    active._onCancel.add(closeClient);
+    StreamIterator<List<int>>? reader;
     try {
-      final length = await file.length();
+      final length = await active.waitFor(file.length());
+      active.checkCancelled();
       if (length == 0) {
         throw const FileSystemException('Empty ESS upload file.');
       }
       final HttpClientRequest request;
       try {
-        request = await client.putUrl(ticket._url).timeout(_connectTimeout);
+        request = await active
+            .waitFor(client.putUrl(ticket._url))
+            .timeout(_connectTimeout);
       } on SocketException {
         throw const EssPreviewPutNotStarted();
       } on TimeoutException {
         throw const EssPreviewPutNotStarted();
       }
+      active.checkCancelled();
       request.followRedirects = false;
       request.headers
           .set(HttpHeaders.contentTypeHeader, 'application/octet-stream');
       request.headers.set('x-oss-callback', ticket._callback);
       request.contentLength = length;
-      // Each read and each backpressured write has its own inactivity limit.
-      // The single HTTP request stays open for the entire file.
-      await for (final chunk in file.openRead().timeout(uploadIdleTimeout)) {
-        await request.addStream(Stream.value(chunk)).timeout(uploadIdleTimeout);
+      var sent = 0;
+      onProgress?.call(sent, length);
+      active.checkCancelled();
+      reader = StreamIterator(file.openRead());
+      while (
+          await active.waitFor(reader.moveNext()).timeout(uploadIdleTimeout)) {
+        active.checkCancelled();
+        final chunk = reader.current;
+        await active
+            .waitFor(request.addStream(Stream.value(chunk)))
+            .timeout(uploadIdleTimeout);
+        active.checkCancelled();
+        sent += chunk.length;
+        onProgress?.call(sent, length);
+        active.checkCancelled();
       }
-      final result = await request.close().timeout(uploadIdleTimeout);
-      final bytes =
-          await result.fold<BytesBuilder>(BytesBuilder(), (body, chunk) {
-        if (body.length + chunk.length > 64 * 1024) {
-          throw const FormatException('ESS callback exceeded its size limit.');
-        }
-        return body..add(chunk);
-      }).timeout(_connectTimeout);
+      active.checkCancelled();
+      final result =
+          await active.waitFor(request.close()).timeout(uploadIdleTimeout);
+      active.checkCancelled();
+      final bytes = await active
+          .waitFor(result.fold<BytesBuilder>(BytesBuilder(), (body, chunk) {
+            if (body.length + chunk.length > 64 * 1024) {
+              throw const FormatException(
+                  'ESS callback exceeded its size limit.');
+            }
+            return body..add(chunk);
+          }))
+          .timeout(_connectTimeout);
+      active.checkCancelled();
       final body = utf8.decode(bytes.takeBytes());
       if (result.statusCode == HttpStatus.forbidden &&
           (body.contains('<Code>SecurityTokenExpired</Code>') ||
@@ -186,13 +273,18 @@ class EssPreviewTransport {
         }
       }
       throw const FormatException('Invalid ESS storage callback.');
+    } on EssUploadCancelled {
+      rethrow;
     } on _RetryableEssFailure {
+      active.checkCancelled();
       rethrow;
     } catch (_) {
+      active.checkCancelled();
       // Exceptions from dart:io can include the complete signed URI.
       throw const HttpException('ESS media upload failed.');
     } finally {
-      client.close(force: true);
+      if (active._onCancel.remove(closeClient)) closeClient();
+      await reader?.cancel();
     }
   }
 

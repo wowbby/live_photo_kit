@@ -212,48 +212,48 @@ class EditableAssetPickerDelegate
     initialInspection.ignore();
     _revision.value++;
     try {
-      final result = await Navigator.of(context).push<List<AssetEntity>>(
-        MaterialPageRoute(
-          builder: (previewContext) => PhotoPreviewScreen(
-            bridge: bridge,
-            completionLabel: completionLabel,
-            assets: candidates,
-            initialIndex: initialIndex,
-            initialInspection: initialInspection,
-            editOnEntry: editOnEntry,
-            initialSelection: _selection,
-            maxSelection: provider.maxAssets,
-            validateSelection: _validateSelection,
-            albumCount: album == null ? null : provider.totalAssetsCount,
-            loadMore: album == null
-                ? null
-                : (loaded) async {
-                    if (_disposed || provider.currentPath?.path.id != album) {
-                      return [];
-                    }
-                    if (provider.currentAssets.length <= loaded &&
-                        provider.hasMoreToLoad) {
-                      await provider.loadMoreAssets();
-                    }
-                    if (_disposed || provider.currentPath?.path.id != album) {
-                      return [];
-                    }
-                    return provider.currentAssets
-                        .skip(loaded)
-                        .map(assetFor)
-                        .toList();
-                  },
-            onEdited: bridge.options.allowEditing ? _remember : null,
-            onSelectionChanged: _syncSelection,
-            onComplete: onConfirm,
-            onConfirmed: (selection) {
-              confirmedSelection = List.of(selection);
-              if (!previewContext.mounted) return;
-              Navigator.of(previewContext).pop(_syncSelection(selection));
-            },
-          ),
+      final previewRoute = MaterialPageRoute<List<AssetEntity>>(
+        builder: (previewContext) => PhotoPreviewScreen(
+          bridge: bridge,
+          completionLabel: completionLabel,
+          assets: candidates,
+          initialIndex: initialIndex,
+          initialInspection: initialInspection,
+          editOnEntry: editOnEntry,
+          initialSelection: _selection,
+          maxSelection: provider.maxAssets,
+          validateSelection: _validateSelection,
+          albumCount: album == null ? null : provider.totalAssetsCount,
+          loadMore: album == null
+              ? null
+              : (loaded) async {
+                  if (_disposed || provider.currentPath?.path.id != album) {
+                    return [];
+                  }
+                  if (provider.currentAssets.length <= loaded &&
+                      provider.hasMoreToLoad) {
+                    await provider.loadMoreAssets();
+                  }
+                  if (_disposed || provider.currentPath?.path.id != album) {
+                    return [];
+                  }
+                  return provider.currentAssets
+                      .skip(loaded)
+                      .map(assetFor)
+                      .toList();
+                },
+          onEdited: bridge.options.allowEditing ? _remember : null,
+          onSelectionChanged: _syncSelection,
+          onComplete: onConfirm,
+          onConfirmed: (selection) {
+            confirmedSelection = List.of(selection);
+            if (!previewContext.mounted) return;
+            Navigator.of(previewContext).pop(_syncSelection(selection));
+          },
         ),
       );
+      final result = await Future.any(
+          [Navigator.of(context).push(previewRoute), previewRoute.completed]);
       // Back returns to the album; only the explicit Complete action commits.
       if (!_disposed && !_closing && result != null) {
         _markClosing();
@@ -311,21 +311,47 @@ class EditableAssetPickerDelegate
     return AnimatedBuilder(
       animation: Listenable.merge([_revision, bridge.preparation]),
       builder: (context, _) => PopScope(
-        canPop: (!_completing || bridge.preparation.isCancelled) && !_capturing,
+        canPop: (!_completing ||
+                (bridge.preparation.isCancelled &&
+                    !bridge.preparation.isUploading)) &&
+            !_capturing,
         onPopInvokedWithResult: (didPop, _) {
-          if (didPop) _markClosing();
+          if (didPop) {
+            if (_completing && !_closing) {
+              bridge.preparation.cancelUploadOnRemoval();
+            }
+            _markClosing();
+          }
         },
         child: Stack(children: [
-          AbsorbPointer(
-              absorbing: (_completing && !embeddedAlbum) ||
-                  _capturing ||
-                  _checkingVideo,
-              child: super.build(context)),
+          ExcludeSemantics(
+              excluding: _completing && bridge.preparation.isUploading,
+              child: AbsorbPointer(
+                  absorbing: (_completing &&
+                          (!embeddedAlbum || bridge.preparation.isUploading)) ||
+                      _capturing ||
+                      _checkingVideo,
+                  child: super.build(context))),
           if (_checkingVideo)
             const Align(
                 alignment: Alignment.topCenter,
                 child: LinearProgressIndicator(color: MediaStyle.accent)),
-          if (_capturing || (_completing && !embeddedAlbum))
+          if (_completing && bridge.preparation.isUploading)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Material(
+                  color: MediaStyle.surface,
+                  child: SafeArea(
+                      top: false,
+                      child: UploadConfirmationBar(
+                          indicatorBuilder:
+                              bridge.options.uploadIndicatorBuilder,
+                          progress: bridge.preparation,
+                          onCancel: bridge.preparation.cancel))),
+            )
+          else if (_capturing || (_completing && !embeddedAlbum))
             Positioned.fill(child: _preparationOverlay()),
         ]),
       ),
@@ -859,6 +885,7 @@ class EditableAssetPickerDelegate
   @override
   void dispose() {
     _disposed = true;
+    if (_completing && !_closing) bridge.preparation.cancelUploadOnRemoval();
     WidgetsBinding.instance.removeObserver(this);
     provider.removeListener(_updatePreloads);
     bridge.preloadSelection(const []);

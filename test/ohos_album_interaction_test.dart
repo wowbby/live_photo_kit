@@ -93,6 +93,46 @@ class _Album {
 }
 
 void main() {
+  testWidgets(
+      'upload feedback stays outside the native grid and cancels only the attempt',
+      (tester) async {
+    final album = _Album();
+    final pending = Completer<void>();
+    await album.open(tester, confirm: (_) async {
+      final progress = album.bridge.preparation..begin(3, uploading: true);
+      try {
+        await progress.waitForRead(pending.future);
+      } finally {
+        progress.finish();
+      }
+    });
+    await tester.tap(find.byKey(const Key('album-complete')));
+    await tester.pump();
+    expect(find.text('正在上传…'), findsOneWidget);
+    album.bridge.preparation.advance(2);
+    album.bridge.preparation.reportUpload(completed: 1);
+    await tester.pump();
+    expect(find.text('正在上传… 1/3'), findsOneWidget);
+    final grid = tester.getRect(find.byType(OhosView));
+    expect(tester.getRect(find.text('取消上传')).top, greaterThan(grid.bottom));
+    final viewport =
+        album.calls.lastWhere((c) => c.method == 'setViewport').arguments;
+    expect(viewport, containsPair('visible', true));
+    expect(viewport, containsPair('interactive', false));
+    await album.emit(tester, 'selectionChanged', {'uris': <String>[]});
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.tap(find.text('取消上传'));
+    await tester.pumpAndSettle();
+    expect(find.text('取消上传'), findsNothing);
+    expect(
+        tester
+            .widget<FilledButton>(find.byKey(const Key('album-complete')))
+            .onPressed,
+        isNotNull);
+    pending.complete();
+  });
+
   testWidgets('slow completion keeps the system grid and action bar in place',
       (tester) async {
     final album = _Album();

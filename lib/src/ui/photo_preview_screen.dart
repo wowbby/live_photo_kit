@@ -236,6 +236,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    if (_submitting) widget.bridge.preparation.cancelUploadOnRemoval();
     _playGeneration++;
     _routeAnimation?.removeStatusListener(_routeStatusChanged);
     for (final controller in _transforms.values) {
@@ -699,7 +700,10 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
     final singleRecording = reviewingRecording && _assets.length == 1;
     const chrome = MediaStyle.canvas;
     return PopScope(
-      canPop: !busy || (_submitting && _cancelRequested),
+      canPop: !busy ||
+          (_submitting &&
+              _cancelRequested &&
+              !widget.bridge.preparation.isUploading),
       child: Theme(
         data: MediaStyle.theme,
         child: Scaffold(
@@ -717,7 +721,9 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                     style: singleRecording
                         ? IconButton.styleFrom(backgroundColor: Colors.black45)
                         : null,
-                    onPressed: busy && !_cancelRequested
+                    onPressed: busy &&
+                            (!_cancelRequested ||
+                                widget.bridge.preparation.isUploading)
                         ? null
                         : () => Navigator.maybePop(context))),
             title: singleRecording
@@ -1038,10 +1044,18 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
           ],
         );
 
-    if (_submitting && embedded) {
-      return DelayedPickerFeedback(builder: actions);
-    }
-    return actions(_submitting);
+    if (!_submitting) return actions(false);
+    return ListenableBuilder(
+      listenable: widget.bridge.preparation,
+      builder: (context, _) => widget.bridge.preparation.isUploading
+          ? UploadConfirmationBar(
+              indicatorBuilder: widget.bridge.options.uploadIndicatorBuilder,
+              progress: widget.bridge.preparation,
+              onCancel: _cancelPreparation)
+          : embedded
+              ? DelayedPickerFeedback(builder: actions)
+              : actions(true),
+    );
   }
 
   Widget _reviewTools(SelectedAsset selected, MediaAsset? media, bool busy,

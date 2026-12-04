@@ -56,6 +56,22 @@ class _UnreachableClient extends Fake implements HttpClient {
   void close({bool force = false}) => closed = true;
 }
 
+class _WaitingFile extends Fake implements File {
+  final opened = Completer<void>();
+  final released = Completer<void>();
+
+  @override
+  Future<int> length() async => 4;
+
+  @override
+  Stream<List<int>> openRead([int? start, int? end]) {
+    return StreamController<List<int>>(
+      onListen: opened.complete,
+      onCancel: released.complete,
+    ).stream;
+  }
+}
+
 void main() {
   late File file;
   setUp(() async {
@@ -127,6 +143,159 @@ void main() {
       if (loseFirstConnection) expect(failedClient.closed, isTrue);
     }
   }
+
+  test('cancelled or late signing cannot start an HTTP client', () async {
+    final attempt = EssUploadAttempt();
+    final ticket = Completer<Map<String, dynamic>>();
+    var signatures = 0;
+    final transport = EssPreviewTransport(requestUploadUrl: (_) {
+      signatures++;
+      return ticket.future;
+    });
+    var opened = 0;
+    Future<String> submit() => HttpOverrides.runZoned(
+            () => transport.upload(
+                file: file,
+                mediaType: '3',
+                nameExtension: 'mov',
+                accessToken: 'test',
+                attempt: attempt), createHttpClient: (_) {
+          opened++;
+          throw StateError('unexpected PUT');
+        });
+    final waiting = submit();
+    expect(signatures, 1);
+    attempt.cancel();
+    attempt.cancel();
+    final cancelled = throwsA(isA<EssUploadCancelled>());
+    await expectLater(waiting, cancelled);
+    await expectLater(submit(), cancelled);
+    ticket.complete(credentials());
+    await Future<void>.delayed(Duration.zero);
+    expect(signatures, 1);
+    expect(opened, 0);
+    await expectLater(
+        attempt.waitFor(Future<int>.error(StateError('late'))), cancelled);
+  });
+
+  test('cancellation stops retry backoff before another signing request',
+      () async {
+    final attempt = EssUploadAttempt();
+    var signatures = 0;
+    final transport = EssPreviewTransport(requestUploadUrl: (_) async {
+      signatures++;
+      throw const EssPreviewTicketRequestTransient();
+    });
+    final pending = transport.upload(
+        file: file,
+        mediaType: '3',
+        nameExtension: 'mov',
+        accessToken: 'test',
+        attempt: attempt);
+    await Future<void>.delayed(Duration.zero);
+    attempt.cancel();
+    await expectLater(pending, throwsA(isA<EssUploadCancelled>()));
+    await Future<void>.delayed(const Duration(milliseconds: 420));
+    expect(signatures, 1);
+  });
+
+  test('cancelling during a stalled local read releases the reader and socket',
+      () async {
+    final stalled = _WaitingFile();
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final client = _LoopbackClient(HttpClient(), server, _target);
+    final attempt = EssUploadAttempt();
+    final result = HttpOverrides.runZoned(
+      () => EssPreviewTransport(requestUploadUrl: (_) async => credentials())
+          .upload(
+              file: stalled,
+              mediaType: '3',
+              nameExtension: 'mov',
+              accessToken: 'test',
+              attempt: attempt),
+      createHttpClient: (_) => client,
+    );
+    await stalled.opened.future;
+    attempt.cancel();
+    expect(client.closed, isTrue);
+    await expectLater(result, throwsA(isA<EssUploadCancelled>()));
+    expect(stalled.released.isCompleted, isTrue);
+  });
+
+  test('cancelling after the first real write stops further reads and progress',
+      () async {
+    const length = 256 * 1024;
+    await file.writeAsBytes(List.filled(length, 42));
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final client = _LoopbackClient(HttpClient(), server, _target);
+    final attempt = EssUploadAttempt();
+    final progress = <int>[];
+    var signatures = 0;
+    final result = HttpOverrides.runZoned(
+      () => EssPreviewTransport(requestUploadUrl: (_) async {
+        signatures++;
+        return credentials();
+      }).upload(
+          file: file,
+          mediaType: '3',
+          nameExtension: 'mov',
+          accessToken: 'test',
+          attempt: attempt,
+          onProgress: (sent, total) {
+            progress.add(sent);
+            if (sent > 0) attempt.cancel();
+          }),
+      createHttpClient: (_) => client,
+    );
+    await expectLater(result, throwsA(isA<EssUploadCancelled>()));
+    expect(progress, [0, allOf(greaterThan(0), lessThan(length))]);
+    expect(signatures, 1);
+    expect(client.closed, isTrue);
+  });
+
+  test(
+      'reports completed writes and can cancel while waiting for the storage callback',
+      () async {
+    const length = 256 * 1024;
+    await file.writeAsBytes(List.filled(length, 42));
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    final completedBody = Completer<int>();
+    final done = server.listen((request) async {
+      completedBody
+          .complete(await request.fold<int>(0, (n, chunk) => n + chunk.length));
+    });
+    addTearDown(done.cancel);
+    final client = _LoopbackClient(HttpClient(), server, _target);
+    final attempt = EssUploadAttempt();
+    final progress = <int>[];
+    final result = HttpOverrides.runZoned(
+      () => EssPreviewTransport(requestUploadUrl: (_) async => credentials())
+          .upload(
+              file: file,
+              mediaType: '3',
+              nameExtension: 'mov',
+              accessToken: 'test',
+              attempt: attempt,
+              onProgress: (sent, total) {
+                expect(total, length);
+                progress.add(sent);
+              }),
+      createHttpClient: (_) => client,
+    );
+    expect(await completedBody.future, length);
+    expect(progress.first, 0);
+    expect(progress.last, length);
+    expect(progress.length, greaterThan(2));
+    for (var i = 1; i < progress.length; i++) {
+      expect(progress[i], greaterThan(progress[i - 1]));
+    }
+    attempt.cancel();
+    expect(client.closed, isTrue);
+    await expectLater(result, throwsA(isA<EssUploadCancelled>()));
+  });
 
   for (final urlKey in ['Url', 'url', 'URL']) {
     test('uploads actual bytes and decodes $urlKey', () async {

@@ -13,12 +13,14 @@ import 'package:live_photo_kit/src/ess/ess_picker_options.dart';
 import 'package:live_photo_kit/src/ess/ess_preview_transport.dart'
     show
         EssPreviewTransport,
+        EssUploadAttempt,
         EssPreviewTicket,
         EssPreviewTicketExpired,
         EssPreviewPutNotStarted;
 import 'package:live_photo_kit/src/media/media_asset.dart';
 import 'package:live_photo_kit/src/media/media_bridge.dart';
 import 'package:live_photo_kit/src/media/photo_edit.dart';
+import 'package:live_photo_kit/src/media/photo_preparation.dart';
 import 'package:live_photo_kit/src/media/photo_submission.dart';
 
 class _RecordingTransport extends EssPreviewTransport {
@@ -28,15 +30,56 @@ class _RecordingTransport extends EssPreviewTransport {
   final puts = <(String, String, String)>[];
   final putTickets = <EssPreviewTicket>[];
   Future<void> Function(EssPreviewTicket ticket)? beforePut;
+  void Function(void Function(int, int)? progress)? writeBody;
 
   @override
-  Future<String> put(
-      {required File file, required EssPreviewTicket ticket}) async {
+  Future<String> put({
+    required File file,
+    required EssPreviewTicket ticket,
+    EssUploadAttempt? attempt,
+    void Function(int sent, int total)? onProgress,
+  }) async {
     final name = file.uri.pathSegments.last;
     puts.add((name, ticket.mediaType, ticket.nameExtension));
     putTickets.add(ticket);
-    await beforePut?.call(ticket);
+    writeBody?.call(onProgress);
+    final gate = beforePut?.call(ticket);
+    if (gate != null) await (attempt?.waitFor(gate) ?? gate);
     return 'https://preview.example/$name';
+  }
+}
+
+// Exercise the real H5 handler, confirmation and retained files while the
+// platform picker is controlled by the test.
+class _OpenAlbum extends MediaBridge {
+  _OpenAlbum(this.root, this.assets, this.visit);
+  final Directory root;
+  final List<PreparedPhoto> assets;
+  final Future<bool> Function(
+      Future<void> Function() confirm, PhotoPreparation progress) visit;
+  int openings = 0;
+
+  @override
+  Future<Directory> exportDirectory() async => root;
+  @override
+  Future<MediaAsset> inspectForSubmission(String id) async =>
+      assets.firstWhere((photo) => photo.selected.id == id).media;
+  @override
+  Future<T> withRetainedResources<T>(
+          MediaAsset asset, Future<T> Function() use) =>
+      use();
+
+  @override
+  Future<List<SelectedAsset>?> pick(
+      BuildContext context, List<SelectedAsset> selected,
+      {int maxAssets = 9,
+      String completionLabel = '完成',
+      bool enableCamera = false,
+      bool saveCapturedToAlbum = false,
+      Future<void> Function(List<SelectedAsset>)? onConfirm}) async {
+    openings++;
+    final items = assets.map((item) => item.selected).toList();
+    return await visit(() => onConfirm!(items), preparation) ? items : null;
   }
 }
 
@@ -248,6 +291,149 @@ void main() {
     }
     expect(albumCalls, 0);
     expect(requests, isEmpty);
+  });
+
+  testWidgets(
+      'H5 waits for the original album through cancel, failure and a live-pair retry',
+      (tester) async {
+    await tester.pumpWidget(const SizedBox());
+    final context = tester.element(find.byType(SizedBox));
+    await tester.runAsync(() async {
+      var first = true;
+      var failed = false;
+      final labels = <String>[];
+      final held = Completer<void>();
+      final begun = Completer<void>();
+      late final _OpenAlbum bridge;
+      bridge = _OpenAlbum(
+          root, [media('pair', PhotoKind.live), media('last', PhotoKind.still)],
+          (confirm, progress) async {
+        progress.addListener(() {
+          if (progress.isUploading) labels.add(progress.label);
+        });
+        final aborting = confirm();
+        await begun.future.timeout(const Duration(seconds: 3));
+        expect(progress.isUploading, isTrue);
+        progress.cancel();
+        await expectLater(aborting, throwsA(isA<PhotoPreparationCancelled>()));
+        expect(transport.puts, hasLength(1));
+        held.complete();
+        first = false;
+        await expectLater(
+            confirm(),
+            throwsA(isA<PhotoKitException>()
+                .having((e) => e.message, 'message', contains('上传失败'))));
+        await confirm();
+        return true;
+      });
+      transport.beforePut = (ticket) async {
+        if (first) {
+          begun.complete();
+          await held.future;
+        } else if (!failed) {
+          failed = true;
+          throw const SocketException('test failure');
+        } else if (ticket.mediaType == '3') {
+          expect(bridge.preparation.label, '正在上传…',
+              reason: 'the live still alone has not finished a media item');
+        }
+      };
+      final result = await EssPreviewUploader.withTransport(
+              transport: transport,
+              pickerBridge: bridge,
+              maxConcurrentUploads: 1,
+              getAccessToken: () async => token)
+          .handleH5Call(context, {'maxCount': 2});
+      expect(bridge.openings, 1);
+      expect(labels, containsAllInOrder(['正在上传…', '正在上传… 1/2', '正在上传… 2/2']));
+      expect(result, {
+        'status': 'success',
+        'items': [
+          {
+            'kind': 'live',
+            'imageUrl': 'https://preview.example/pair.jpg',
+            'videoUrl': 'https://preview.example/pair.mov'
+          },
+          {'kind': 'still', 'imageUrl': 'https://preview.example/last.jpg'},
+        ]
+      });
+    });
+  });
+
+  testWidgets(
+      'a single video shows bytes written and waits for ESS to reach 100%',
+      (tester) async {
+    await tester.pumpWidget(const SizedBox());
+    final context = tester.element(find.byType(SizedBox));
+    await tester.runAsync(() async {
+      final bodySent = Completer<void>();
+      final acknowledged = Completer<void>();
+      final labels = <String>[];
+      transport.writeBody = (progress) {
+        progress!(2, 8);
+        progress(8, 8);
+        bodySent.complete();
+      };
+      transport.beforePut = (_) => acknowledged.future;
+      final bridge =
+          _OpenAlbum(root, [media('movie', PhotoKind.video, videoBytes: 8)],
+              (confirm, progress) async {
+        progress.addListener(() {
+          if (progress.isUploading) labels.add(progress.label);
+        });
+        final upload = confirm();
+        await bodySent.future.timeout(const Duration(seconds: 3));
+        expect(labels, containsAllInOrder(['正在上传…', '正在上传… 25%', '正在上传… 99%']));
+        expect(labels, isNot(contains('正在上传… 100%')));
+        acknowledged.complete();
+        await upload;
+        expect(labels.last, '正在上传… 100%');
+        return true;
+      });
+      final result = await EssPreviewUploader.withTransport(
+              transport: transport,
+              pickerBridge: bridge,
+              getAccessToken: () async => token)
+          .handleH5Call(context, {'maxCount': 1});
+      expect(result['status'], 'success');
+    });
+  });
+
+  testWidgets(
+      'only leaving the album resolves H5 after cancelling a pending ticket',
+      (tester) async {
+    await tester.pumpWidget(const SizedBox());
+    final context = tester.element(find.byType(SizedBox));
+    await tester.runAsync(() async {
+      final leave = Completer<void>();
+      final stopped = Completer<void>();
+      final ticket = Completer<void>();
+      beforeSigning = (_) => ticket.future;
+      final bridge = _OpenAlbum(root, [media('movie', PhotoKind.video)],
+          (confirm, progress) async {
+        final pending = confirm();
+        await firstRequest.future;
+        progress.cancel();
+        await expectLater(pending, throwsA(isA<PhotoPreparationCancelled>()));
+        stopped.complete();
+        await leave.future;
+        return false;
+      });
+      var replied = false;
+      final pending = EssPreviewUploader.withTransport(
+              transport: transport,
+              pickerBridge: bridge,
+              getAccessToken: () async => token)
+          .handleH5Call(
+              context, {'maxCount': 1}).whenComplete(() => replied = true);
+      await stopped.future.timeout(const Duration(seconds: 3));
+      ticket.complete();
+      await Future<void>.delayed(Duration.zero);
+      expect(replied, isFalse);
+      expect(transport.puts, isEmpty);
+      leave.complete();
+      expect(await pending, {'status': 'cancelled', 'items': []});
+    });
   });
 
   test('maps each H5 editing mode to picker behavior for this call', () {

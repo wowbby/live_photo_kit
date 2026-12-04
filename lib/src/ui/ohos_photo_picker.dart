@@ -196,6 +196,9 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   void dispose() {
     widget.bridge.preloadSelection(const []);
     widget.bridge.preparation.removeListener(_preparationChanged);
+    if (_completing && !_closing) {
+      widget.bridge.preparation.cancelUploadOnRemoval();
+    }
     WidgetsBinding.instance.removeObserver(this);
     _routeAnimation?.removeStatusListener(_routeStatusChanged);
     _coverAnimation?.removeStatusListener(_routeStatusChanged);
@@ -303,6 +306,12 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
 
   Future<Object?> _onNativeEvent(MethodCall call) async {
     if (!mounted || _closing) return null;
+    if (_completing &&
+        widget.bridge.preparation.isUploading &&
+        const {'selectionChanged', 'albumChanged', 'browserChanged'}
+            .contains(call.method)) {
+      return null;
+    }
     _nativeRevision++;
     final args = call.arguments;
     try {
@@ -501,7 +510,8 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
               reverseTransitionDuration: Duration.zero,
               pageBuilder: (context, _, __) => preview(context))
           : MaterialPageRoute<List<SelectedAsset>>(builder: preview);
-      final result = await Navigator.of(context).push(route);
+      final result = await Future.any(
+          [Navigator.of(context).push(route), route.completed]);
       if (!mounted) return;
       if (result != null) {
         _markClosing();
@@ -622,7 +632,9 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
     if (_closing ||
         _viewing ||
         _capturing ||
-        (_completing && !widget.bridge.preparation.isCancelled)) {
+        (_completing &&
+            (!widget.bridge.preparation.isCancelled ||
+                widget.bridge.preparation.isUploading))) {
       return;
     }
     if (_choosingAlbum) {
@@ -674,9 +686,14 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
               !_choosingAlbum &&
               !_viewing &&
               !_capturing &&
-              (!_completing || widget.bridge.preparation.isCancelled),
+              (!_completing ||
+                  (widget.bridge.preparation.isCancelled &&
+                      !widget.bridge.preparation.isUploading)),
           onPopInvokedWithResult: (didPop, _) {
             if (didPop) {
+              if (_completing && !_closing) {
+                widget.bridge.preparation.cancelUploadOnRemoval();
+              }
               _markClosing();
             } else {
               _back();
@@ -802,7 +819,13 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                     child: Text('勾选这张照片后可编辑',
                         style: TextStyle(color: Colors.white70, fontSize: 12)),
                   ),
-                if (!_choosingAlbum)
+                if (_completing && widget.bridge.preparation.isUploading)
+                  UploadConfirmationBar(
+                      indicatorBuilder:
+                          widget.bridge.options.uploadIndicatorBuilder,
+                      progress: widget.bridge.preparation,
+                      onCancel: widget.bridge.preparation.cancel)
+                else if (!_choosingAlbum)
                   if (_completing)
                     DelayedPickerFeedback(
                         builder: (spinning) => _actionBar(

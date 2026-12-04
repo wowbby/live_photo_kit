@@ -408,9 +408,7 @@ class MediaBridge {
       }
       if (platform == 'ohos') {
         if (!context.mounted) return null;
-        final result = await Navigator.of(context).push<List<SelectedAsset>>(
-          _ohosAlbumRoute(
-            (_) => OhosPhotoPickerScreen(
+        final route = _ohosAlbumRoute((_) => OhosPhotoPickerScreen(
               bridge: this,
               initialSelection: existing,
               maxAssets: maxAssets,
@@ -419,9 +417,9 @@ class MediaBridge {
               onConfirm: onConfirm,
               enableCamera: enableCamera,
               saveCapturedToAlbum: saveCapturedToAlbum,
-            ),
-          ),
-        );
+            ));
+        final result = await Future.any(
+            [Navigator.of(context).push(route), route.completed]);
         return result == null ? null : _checkedSelection(result, maxAssets);
       }
       if (!isSupported) {
@@ -467,17 +465,29 @@ class MediaBridge {
       );
       // Permission was checked just above. Mount directly in the host's navigator
       // so that the embedded page can start rendering during its native transition.
+      // On Flutter 3.27 an externally removed route finishes its transition
+      // without completing Navigator.push. Release the picker in either case.
+      final removed = Completer<List<AssetEntity>?>();
+      AssetPickerPageRoute<List<AssetEntity>> albumRoute(Widget picker) {
+        final route = options.embeddedInHostRoute
+            ? embeddedAlbumRoute(picker)
+            : AssetPickerPageRoute<List<AssetEntity>>(builder: (_) => picker);
+        removed.complete(route.completed);
+        return route;
+      }
+
       final album = options.embeddedInHostRoute
-          ? Navigator.of(context).push(embeddedAlbumRoute(AssetPicker<
-                  AssetEntity, AssetPathEntity, EditableAssetPickerDelegate>(
+          ? Navigator.of(context).push(albumRoute(AssetPicker<AssetEntity,
+                  AssetPathEntity, EditableAssetPickerDelegate>(
               builder: delegate, permissionRequestOption: permissionRequest)))
           : AssetPicker.pickAssetsWithDelegate<AssetEntity, AssetPathEntity,
               DefaultAssetPickerProvider, EditableAssetPickerDelegate>(
               context,
               delegate: delegate,
               permissionRequestOption: permissionRequest,
+              pageRouteBuilder: albumRoute,
             );
-      final assets = await album;
+      final assets = await Future.any([album, removed.future]);
       if (assets == null) return null;
       return _checkedSelection(
           delegate.confirmedSelection ?? assets.map(delegate.assetFor),

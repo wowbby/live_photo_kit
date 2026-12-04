@@ -1,7 +1,10 @@
+import 'package:flutter/widgets.dart';
+
 import '../api/photo_picker_options.dart';
 
 PhotoPickerOptions? parseEssPickerOptions(Map<String, dynamic> arguments,
-    {required bool embeddedInHostRoute}) {
+    {required bool embeddedInHostRoute,
+    WidgetBuilder? uploadIndicatorBuilder}) {
   final maxCount = arguments['maxCount'] ?? 9;
   final types = arguments['mediaTypes'] ?? ['photo', 'video'];
   final allowEditing =
@@ -29,6 +32,7 @@ PhotoPickerOptions? parseEssPickerOptions(Map<String, dynamic> arguments,
       albumMode: mode,
       allowEditing: allowEditing,
       requireStillCropOnConfirm: requireCrop,
+      uploadIndicatorBuilder: uploadIndicatorBuilder,
       currentIOSAlbumMedia: true,
       embeddedInHostRoute: embeddedInHostRoute);
 }

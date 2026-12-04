@@ -21,7 +21,7 @@ class _Album {
   int confirmations = 0;
 
   Future<void> open(WidgetTester tester,
-      {String completionLabel = '完成'}) async {
+      {String completionLabel = '完成', bool uploading = false}) async {
     const channel = MethodChannel('com.fluttercandies/photo_manager');
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, (call) async {
@@ -61,7 +61,7 @@ class _Album {
                 maxAssets: 1,
                 completionLabel: completionLabel, onConfirm: (selection) async {
               confirmations++;
-              bridge.preparation.begin(selection.length);
+              bridge.preparation.begin(selection.length, uploading: uploading);
               try {
                 await bridge.preparation.waitForRead(read.future);
               } finally {
@@ -99,6 +99,41 @@ Finder get spinner => find.byKey(const Key('picker-confirm-spinner'));
 Finder get cancel => find.byKey(const Key('picker-cancel-confirmation'));
 
 void main() {
+  testWidgets(
+      'upload leaves the selected tile in place across progress, back and retry',
+      (tester) async {
+    final album = _Album();
+    await album.open(tester, uploading: true);
+    final originalSpot = tester.getCenter(complete);
+    await tester.tap(complete);
+    await tester.pump();
+    expect(find.text('正在上传…'), findsOneWidget);
+    expect(find.textContaining('正在准备'), findsNothing);
+    expect(find.text('取消上传'), findsOneWidget);
+    album.bridge.preparation.reportUpload(completed: 0, percent: 83);
+    await tester.pump();
+    expect(find.text('正在上传… 83%'), findsOneWidget);
+    album.bridge.preparation.reportUpload(completed: 0, percent: 5);
+    await tester.pump();
+    expect(find.text('正在上传… 5%'), findsOneWidget);
+    await tester.tapAt(originalSpot);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(album.confirmations, 1);
+    expect(find.text('取消上传'), findsOneWidget);
+    await tester.tap(find.text('取消上传'));
+    await tester.pumpAndSettle();
+    expect(complete, findsOneWidget);
+    expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
+    album.read.complete();
+    await tester.tap(complete);
+    await tester.pumpAndSettle();
+    expect((await album.result)!.single.id, 'photo');
+    expect(album.confirmations, 2);
+  },
+      variant:
+          TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
   testWidgets('a fast single image completes without showing preparation text',
       (tester) async {
     final album = _Album();

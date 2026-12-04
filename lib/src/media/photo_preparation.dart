@@ -8,10 +8,23 @@ class PhotoPreparation extends ChangeNotifier {
   int current = 0;
   int total = 0;
   bool isCancelled = false;
+  bool isUploading = false;
+  int _uploaded = 0;
+  int? _percent;
+  Future<void>? get whenCancelled => _cancelled?.future;
   bool get isActive => total > 0;
-  String get label => isCancelled ? '正在取消…' : '正在准备 $current/$total…';
+  String get label {
+    if (isCancelled) return '正在取消…';
+    if (!isUploading) return '正在准备 $current/$total…';
+    if (total > 1 && _uploaded > 0) return '正在上传… $_uploaded/$total';
+    if (total == 1 && _percent != null) return '正在上传… $_percent%';
+    return '正在上传…';
+  }
 
-  void begin(int count) {
+  void begin(int count, {bool uploading = false}) {
+    isUploading = uploading;
+    _uploaded = 0;
+    _percent = null;
     _cancelled = Completer<void>();
     total = count;
     current = 1;
@@ -23,14 +36,38 @@ class PhotoPreparation extends ChangeNotifier {
     checkCancelled();
     if (index == current) return;
     current = index;
+    if (!isUploading) notifyListeners();
+  }
+
+  void reportUpload({required int completed, int? percent}) {
+    if (!isActive || !isUploading || isCancelled) return;
+    final count = completed.clamp(_uploaded, total);
+    final value =
+        total == 1 && percent != null ? percent.clamp(0, 100) : _percent;
+    if (count == _uploaded && value == _percent) return;
+    _uploaded = count;
+    _percent = value;
     notifyListeners();
   }
 
-  void cancel() {
+  void cancel() => _cancel(notify: true);
+
+  /// Complete this page's cancellation before releasing it. Other mounted
+  /// routes can only rebuild after the framework finishes unmounting widgets.
+  void cancelUploadOnRemoval() {
+    if (!isUploading || isCancelled) return;
+    final attempt = _cancelled;
+    _cancel(notify: false);
+    scheduleMicrotask(() {
+      if (identical(_cancelled, attempt) && isCancelled) notifyListeners();
+    });
+  }
+
+  void _cancel({required bool notify}) {
     if (!isActive || isCancelled) return;
     isCancelled = true;
     _cancelled?.complete();
-    notifyListeners();
+    if (notify) notifyListeners();
   }
 
   // Native inspection may be shared with another preview. Stop waiting for
@@ -52,6 +89,7 @@ class PhotoPreparation extends ChangeNotifier {
   void finish() {
     _cancelled = null;
     total = 0;
+    isUploading = false;
     current = 0;
     isCancelled = false;
     notifyListeners();

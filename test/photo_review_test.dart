@@ -329,6 +329,59 @@ void main() {
     expect(calls, 3);
   });
 
+  testWidgets(
+      'preview owns its upload, retains it under a cover and cancels on removal',
+      (tester) async {
+    await mount(tester);
+    final pending = Completer<void>();
+    final preview = MaterialPageRoute<void>(
+        builder: (page) => PhotoPreviewScreen(
+              bridge: bridge,
+              assets: const [SelectedAsset(id: 'a', name: 'Photo')],
+              onComplete: (_) async {
+                final progress = bridge.preparation..begin(2, uploading: true);
+                try {
+                  await progress.waitForRead(pending.future);
+                } finally {
+                  progress.finish();
+                }
+              },
+            ));
+    final nav = Navigator.of(context);
+    nav.push(preview);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('preview-selection-done')));
+    await tester.pump();
+    expect(find.text('正在上传…'), findsOneWidget);
+    bridge.preparation.reportUpload(completed: 1);
+    await tester.pump();
+    expect(find.text('正在上传… 1/2'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(preview.isCurrent, isTrue);
+    final cover = MaterialPageRoute<void>(builder: (_) => const Scaffold());
+    nav.push(cover);
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(bridge.preparation.isCancelled, isFalse);
+    nav.pop();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.tap(find.text('取消上传'));
+    await tester.pumpAndSettle();
+    expect(preview.isCurrent, isTrue);
+    await tester.tap(find.byKey(const Key('preview-selection-done')));
+    await tester.pump();
+    var cancelled = false;
+    bridge.preparation.whenCancelled!.then((_) => cancelled = true);
+    nav.removeRoute(preview);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    await tester.pump();
+    expect(cancelled, isTrue);
+    pending.complete();
+  });
+
   testWidgets('cancel preparation keeps the selection available to retry',
       (tester) async {
     await tester.runAsync(() async {
