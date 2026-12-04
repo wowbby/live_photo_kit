@@ -145,7 +145,7 @@ class EssPreviewUploader {
       await _inParallel(jobs, maxConcurrentUploads, (job) async {
         attempt?.checkCancelled();
         try {
-          final url = await _uploadFile(job.file, token,
+          final uploaded = await _uploadFile(job.file, token,
               attempt: attempt,
               onProgress: singleVideo && progress != null
                   ? (sent, total) {
@@ -158,7 +158,9 @@ class EssPreviewUploader {
                     }
                   : null);
           attempt?.checkCancelled();
-          output[job.index]['${job.file.role.name}Url'] = url;
+          final role = job.file.role.name;
+          output[job.index]['${role}Url'] = uploaded.url;
+          output[job.index]['${role}ObjectId'] = uploaded.objectId;
           if (--remaining[job.index] == 0) {
             completed++;
             progress?.reportUpload(
@@ -182,7 +184,7 @@ class EssPreviewUploader {
     return {'status': 'success', 'items': output};
   }
 
-  Future<String> _uploadFile(PhotoFile resource, String token,
+  Future<EssUploadedFile> _uploadFile(PhotoFile resource, String token,
       {EssUploadAttempt? attempt, void Function(int, int)? onProgress}) async {
     final file = File(resource.path);
     if (await file.length() != resource.bytes) {

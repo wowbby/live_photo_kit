@@ -10,13 +10,16 @@ typedef EssUploadUrlRequester = Future<Map<String, dynamic>> Function(
   Map<String, String> parameters,
 );
 
+typedef EssUploadedFile = ({String objectId, String url});
+
 /// A signed PUT for one object. Keep tickets in memory inside the app.
 class EssPreviewTicket {
-  const EssPreviewTicket._(
-      this.mediaType, this.nameExtension, this._url, this._callback);
+  const EssPreviewTicket._(this.mediaType, this.nameExtension, this.objectId,
+      this._url, this._callback);
 
   final String mediaType;
   final String nameExtension;
+  final String objectId;
   final Uri _url;
   final String _callback;
 }
@@ -103,8 +106,8 @@ class EssPreviewTransport {
   final Duration uploadIdleTimeout;
   static final _jitter = Random();
 
-  /// Returns the HTTPS download URL supplied by the ESS storage callback.
-  Future<String> upload({
+  /// Pairs the verified download URL with the ID of the successful PUT ticket.
+  Future<EssUploadedFile> upload({
     required File file,
     required String mediaType,
     required String nameExtension,
@@ -129,7 +132,7 @@ class EssPreviewTransport {
             attempt: active,
             onProgress: onProgress);
         active.checkCancelled();
-        return url;
+        return (objectId: ticket.objectId, url: url);
       } on _RetryableEssFailure catch (error) {
         active.checkCancelled();
         if (retried) rethrow;
@@ -179,10 +182,16 @@ class EssPreviewTransport {
     }
     final uploadUrl = _httpsUri(data['url']);
     final callback = data['callback'];
-    if (uploadUrl == null || callback is! String || callback.trim().isEmpty) {
+    final objectId = data['objectId'];
+    if (uploadUrl == null ||
+        callback is! String ||
+        callback.trim().isEmpty ||
+        objectId is! String ||
+        objectId.trim().isEmpty) {
       throw const HttpException('Invalid ESS upload credentials.');
     }
-    return EssPreviewTicket._(mediaType, nameExtension, uploadUrl, callback);
+    return EssPreviewTicket._(
+        mediaType, nameExtension, objectId, uploadUrl, callback);
   }
 
   /// Reports bytes accepted by each completed PUT write. A newly signed PUT

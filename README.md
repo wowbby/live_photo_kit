@@ -99,7 +99,8 @@ The host can set `maxConcurrentUploads` from 1 through 18. The default is 3.
 This limits concurrent files per confirmed selection. A live photo delivered
 as a pair contributes two files.
 
-A successful response contains HTTPS preview links in selection order.
+A successful response contains HTTPS preview links and ESS object IDs in selection order.
+Each ID comes from the credential for the file that finished uploading.
 A selection from iOS Photos uses the current album version, including system
 crops and video trims. When H5 enables live photos, the pair uses the still and motion resources
 from the same current rendition. If Photos cannot supply the pair, selection
@@ -110,12 +111,12 @@ photo in the picker or switching off motion there delivers the confirmed still.
 
 ```json
 {"status":"success","items":[
-  {"kind":"live","imageUrl":"https://preview.example/still","videoUrl":"https://preview.example/motion"},
-  {"kind":"video","videoUrl":"https://preview.example/video"}
+  {"kind":"live","imageUrl":"https://preview.example/still","imageObjectId":"image-1","videoUrl":"https://preview.example/motion","videoObjectId":"video-2"},
+  {"kind":"video","videoUrl":"https://preview.example/video","videoObjectId":"video-3"}
 ]}
 ```
 
-A still item contains `kind: "still"` and `imageUrl`. With `handleH5Call`, the
+A still item contains `kind: "still"`, `imageUrl`, and `imageObjectId`. With `handleH5Call`, the
 album or preview stays open after confirmation. A centered overlay shows “正在上传…” while the
 files are prepared and uploaded. Multiple selections show completed media
 items, counting a live photo after both files succeed. A single video shows

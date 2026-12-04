@@ -9,9 +9,16 @@ const _download = 'https://download.invalid/preview?signature=test';
 const _target = 'https://upload.invalid/signed?signature=private';
 
 Map<String, dynamic> credentials(
-        {String target = _target, dynamic error = 0}) =>
+        {String target = _target,
+        dynamic error = 0,
+        Object? objectId = 'ess-test'}) =>
     {
-      'data': {'url': target, 'callback': 'opaque', 'errorCode': error},
+      'data': {
+        'url': target,
+        'callback': 'opaque',
+        'errorCode': error,
+        'objectId': objectId
+      },
     };
 
 // Only a loopback socket is opened. The transport still handles the complete
@@ -123,11 +130,13 @@ void main() {
                 mediaType: '3', nameExtension: 'mov', accessToken: 'secret');
             return transport.put(file: file, ticket: ticket);
           }
-          return transport.upload(
+          final uploaded = await transport.upload(
               file: file,
               mediaType: '3',
               nameExtension: 'mov',
               accessToken: 'secret');
+          expect(uploaded.objectId, 'ess-test');
+          return uploaded.url;
         },
         createHttpClient: (_) {
           clients++;
@@ -153,7 +162,7 @@ void main() {
       return ticket.future;
     });
     var opened = 0;
-    Future<String> submit() => HttpOverrides.runZoned(
+    Future<EssUploadedFile> submit() => HttpOverrides.runZoned(
             () => transport.upload(
                 file: file,
                 mediaType: '3',
@@ -405,6 +414,11 @@ void main() {
       () async {
     for (final request in <EssUploadUrlRequester>[
       (_) async => credentials(error: 1),
+      (_) async => {
+            'data': {'url': _target, 'callback': 'opaque', 'errorCode': 0}
+          },
+      for (final id in [null, '', '  ', 4])
+        (_) async => credentials(objectId: id),
       (_) async => credentials(target: 'http://upload.invalid/'),
       (_) async => {
             'data': {'url': _target}

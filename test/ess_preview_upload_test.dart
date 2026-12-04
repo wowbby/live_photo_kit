@@ -29,6 +29,7 @@ class _RecordingTransport extends EssPreviewTransport {
 
   final puts = <(String, String, String)>[];
   final putTickets = <EssPreviewTicket>[];
+  final completedIds = <String, String>{};
   Future<void> Function(EssPreviewTicket ticket)? beforePut;
   void Function(void Function(int, int)? progress)? writeBody;
 
@@ -45,6 +46,7 @@ class _RecordingTransport extends EssPreviewTransport {
     writeBody?.call(onProgress);
     final gate = beforePut?.call(ticket);
     if (gate != null) await (attempt?.waitFor(gate) ?? gate);
+    completedIds[name] = ticket.objectId;
     return 'https://preview.example/$name';
   }
 }
@@ -201,11 +203,13 @@ void main() {
     firstRequest = Completer<void>();
     transport = _RecordingTransport((params) async {
       requests.add(Map.of(params));
+      final number = requests.length;
       if (!firstRequest.isCompleted) firstRequest.complete();
       if (beforeSigning != null) await beforeSigning!(params);
       return {
         'data': {
-          'url': 'https://upload.example/object-${requests.length}',
+          'url': 'https://upload.example/object-$number',
+          'objectId': 'ess-$number',
           'callback': 'secret-callback',
           'errorCode': 0,
         }
@@ -359,9 +363,15 @@ void main() {
           {
             'kind': 'live',
             'imageUrl': 'https://preview.example/pair.jpg',
-            'videoUrl': 'https://preview.example/pair.mov'
+            'imageObjectId': transport.completedIds['pair.jpg'],
+            'videoUrl': 'https://preview.example/pair.mov',
+            'videoObjectId': transport.completedIds['pair.mov']
           },
-          {'kind': 'still', 'imageUrl': 'https://preview.example/last.jpg'},
+          {
+            'kind': 'still',
+            'imageUrl': 'https://preview.example/last.jpg',
+            'imageObjectId': transport.completedIds['last.jpg']
+          },
         ]
       });
     });
@@ -396,7 +406,10 @@ void main() {
             {
               'kind': live == true ? 'live' : 'still',
               'imageUrl': 'https://preview.example/pair.jpg',
+              'imageObjectId': transport.completedIds['pair.jpg'],
               if (live == true) 'videoUrl': 'https://preview.example/pair.mov',
+              if (live == true)
+                'videoObjectId': transport.completedIds['pair.mov'],
             },
           ],
         });
@@ -567,7 +580,9 @@ void main() {
           {
             'kind': 'live',
             'imageUrl': 'https://preview.example/live-$i.jpg',
-            'videoUrl': 'https://preview.example/live-$i.mov'
+            'imageObjectId': transport.completedIds['live-$i.jpg'],
+            'videoUrl': 'https://preview.example/live-$i.mov',
+            'videoObjectId': transport.completedIds['live-$i.mov']
           }
       ]);
       expect(picked.isDisposed, isTrue);
@@ -656,7 +671,11 @@ void main() {
     token = 'new-login';
     choice.complete(selection([media('edited', PhotoKind.live, edit: true)]));
     expect((await result)['items'], [
-      {'kind': 'still', 'imageUrl': 'https://preview.example/edited-edit.png'}
+      {
+        'kind': 'still',
+        'imageUrl': 'https://preview.example/edited-edit.png',
+        'imageObjectId': transport.completedIds['edited-edit.png']
+      }
     ]);
     expect(requests.single, {
       'accessToken': token,
@@ -678,12 +697,22 @@ void main() {
     final result =
         await uploader.chooseMediaAndUploadToEss(pick: () async => picked);
     expect(result['items'], [
-      {'kind': 'video', 'videoUrl': 'https://preview.example/first.mov'},
-      {'kind': 'still', 'imageUrl': 'https://preview.example/second.jpg'},
+      {
+        'kind': 'video',
+        'videoUrl': 'https://preview.example/first.mov',
+        'videoObjectId': transport.completedIds['first.mov']
+      },
+      {
+        'kind': 'still',
+        'imageUrl': 'https://preview.example/second.jpg',
+        'imageObjectId': transport.completedIds['second.jpg']
+      },
       {
         'kind': 'live',
         'imageUrl': 'https://preview.example/third.jpg',
-        'videoUrl': 'https://preview.example/third.mov'
+        'imageObjectId': transport.completedIds['third.jpg'],
+        'videoUrl': 'https://preview.example/third.mov',
+        'videoObjectId': transport.completedIds['third.mov']
       }
     ]);
     expect(transport.puts, hasLength(4));
@@ -701,6 +730,17 @@ void main() {
     final result = await uploader.chooseMediaAndUploadToEss(
         pick: () async => selection([media('a', PhotoKind.live)]));
     expect(result['status'], 'success');
+    final live = (result['items'] as List).single;
+    final videoTickets =
+        transport.putTickets.where((t) => t.mediaType == '3').toList();
+    expect(videoTickets, hasLength(2));
+    expect(live['videoObjectId'], 'ess-3');
+    expect(live['videoObjectId'], videoTickets.last.objectId);
+    expect(live['videoObjectId'], isNot(videoTickets.first.objectId));
+    expect(live['imageObjectId'],
+        transport.putTickets.singleWhere((t) => t.mediaType == '0').objectId);
+    expect(live['imageUrl'], 'https://preview.example/a.jpg');
+    expect(live['videoUrl'], 'https://preview.example/a.mov');
     expect(requests.where((r) => r['mediaType'] == '0'), hasLength(1));
     expect(requests.where((r) => r['mediaType'] == '3'), hasLength(2));
     expect(transport.puts.where((p) => p.$2 == '0'), hasLength(1));
@@ -717,7 +757,11 @@ void main() {
     expect(result, {
       'status': 'success',
       'items': [
-        {'kind': 'still', 'imageUrl': 'https://preview.example/single.jpg'}
+        {
+          'kind': 'still',
+          'imageUrl': 'https://preview.example/single.jpg',
+          'imageObjectId': transport.completedIds['single.jpg']
+        }
       ],
     });
     expect(requests, hasLength(2));
@@ -752,7 +796,9 @@ void main() {
         {
           'kind': 'live',
           'imageUrl': 'https://preview.example/pair.jpg',
-          'videoUrl': 'https://preview.example/pair.mov'
+          'imageObjectId': transport.completedIds['pair.jpg'],
+          'videoUrl': 'https://preview.example/pair.mov',
+          'videoObjectId': transport.completedIds['pair.mov']
         }
       ],
     });
@@ -779,7 +825,9 @@ void main() {
         {
           'kind': 'live',
           'imageUrl': 'https://preview.example/both.jpg',
-          'videoUrl': 'https://preview.example/both.mov'
+          'imageObjectId': transport.completedIds['both.jpg'],
+          'videoUrl': 'https://preview.example/both.mov',
+          'videoObjectId': transport.completedIds['both.mov']
         }
       ]
     });
@@ -879,7 +927,8 @@ void main() {
           operation.timeout(const Duration(seconds: 8)),
           stalled
               ? throwsA(isA<HttpException>())
-              : completion('https://preview.example/object'));
+              : completion(
+                  (url: 'https://preview.example/object', objectId: 'ess-1')));
       expect(requests, hasLength(1));
       expect(client.requests.single.bytesRead, stalled ? 1 : 4);
       expect(client.requests.single.responseRequests, stalled ? 0 : 1);
