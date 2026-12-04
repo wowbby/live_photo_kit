@@ -681,7 +681,10 @@ export struct EmbeddedPhotoPickerOverlay {
     .height(px2vp(this.viewport.height))
     .position({ x: px2vp(this.viewport.left), y: px2vp(this.viewport.top) })
     .visibility(this.activeView && this.viewport.visible && this.pageVisible ? Visibility.Visible : Visibility.Hidden)
-    .hitTestBehavior(this.viewport.interactive ? HitTestMode.Default : HitTestMode.None)
+    // None alone still lets the system PhotoPicker's children claim taps.
+    .enabled(this.viewport.interactive || deviceInfo.sdkApiVersion >= 20)
+    .hitTestBehavior(this.viewport.interactive ? HitTestMode.Default :
+      (deviceInfo.sdkApiVersion >= 20 ? HitTestMode.BLOCK_DESCENDANTS : HitTestMode.None))
     .accessibilityLevel(this.viewport.cardCutout.length > 0 ? 'no-hide-descendants' : 'auto')
     .clipShape(new PathShape({ commands: this.viewport.cardCutout ||
       `M 0 0 H ${this.viewport.width} V ${this.viewport.height} H 0 Z` }))
