@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:live_photo_kit/src/api/photo_picker_options.dart';
 import 'package:live_photo_kit/src/media/media_bridge.dart';
+import 'package:live_photo_kit/src/media/photo_preparation.dart';
+import 'package:live_photo_kit/src/ui/media_style.dart';
 import 'package:wechat_assets_picker/wechat_assets_picker.dart';
 
 class _IosBridge extends MediaBridge {
@@ -100,14 +102,61 @@ Finder get cancel => find.byKey(const Key('picker-cancel-confirmation'));
 
 void main() {
   testWidgets(
+      'centered upload remains cancellable in short landscape with large text',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(520, 180);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final measured = GlobalKey();
+    final preparation = PhotoPreparation()..begin(1, uploading: true);
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (context) {
+      return MediaQuery(
+          data: MediaQuery.of(context).copyWith(
+            padding: const EdgeInsets.only(left: 40, bottom: 16),
+            textScaler: const TextScaler.linear(2.0),
+          ),
+          child: UploadConfirmationLayer(
+            cardBoundsKey: measured,
+            ownsConfirmation: true,
+            progress: preparation,
+            onCancel: preparation.cancel,
+            child: const Scaffold(),
+          ));
+    })));
+    final control = find.byKey(const Key('picker-cancel-upload'));
+    await tester.ensureVisible(control);
+    await tester.pump();
+    expect(control.hitTestable(), findsOneWidget);
+    expect(tester.getRect(find.byKey(measured)),
+        tester.getRect(find.byKey(const Key('picker-upload-card'))));
+    await tester.tap(control);
+    expect(preparation.isCancelled, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
       'upload leaves the selected tile in place across progress, back and retry',
       (tester) async {
+    tester.view.padding = const FakeViewPadding(top: 47, bottom: 21);
+    addTearDown(tester.view.resetPadding);
     final album = _Album();
     await album.open(tester, uploading: true);
     final originalSpot = tester.getCenter(complete);
     await tester.tap(complete);
     await tester.pump();
     expect(find.text('正在上传…'), findsOneWidget);
+    final screen =
+        Offset.zero & (tester.view.physicalSize / tester.view.devicePixelRatio);
+    expect(
+        tester.getRect(find.byKey(const Key('picker-upload-overlay'))), screen);
+    expect(tester.getCenter(find.byKey(const Key('picker-upload-card'))),
+        screen.center);
+    // A tap on the obscured toolbar or bottom selection controls stays in this attempt.
+    await tester.tapAt(screen.topLeft + const Offset(24, 56));
+    await tester.tapAt(screen.bottomRight - const Offset(32, 32));
+    await tester.pump();
+    expect(find.text('取消上传'), findsOneWidget);
     expect(find.textContaining('正在准备'), findsNothing);
     expect(find.text('取消上传'), findsOneWidget);
     album.bridge.preparation.reportUpload(completed: 0, percent: 83);

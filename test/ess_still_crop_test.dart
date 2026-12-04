@@ -120,6 +120,7 @@ class _OpenAlbum extends _Selection {
   late Future<void> Function(List<SelectedAsset>) confirm;
   final versions = <String, String>{};
   int retained = 0;
+  Future<void> Function(String id)? beforeRetain;
 
   @override
   Future<List<SelectedAsset>?> pick(
@@ -146,6 +147,7 @@ class _OpenAlbum extends _Selection {
   @override
   Future<T> withRetainedResources<T>(
       MediaAsset asset, Future<T> Function() action) async {
+    await beforeRetain?.call(asset.assetId);
     retained++;
     try {
       return await action();
@@ -181,6 +183,47 @@ void main() {
     }
     fail('Picker did not reach the expected state');
   }
+
+  testWidgets(
+      'cancelling an in-flight native retain skips the rest of the batch',
+      (tester) async {
+    await tester.pumpWidget(const SizedBox());
+    final context = tester.element(find.byType(SizedBox));
+    await tester.runAsync(() async {
+      // Exercise both snapshot protection and delivery-file validation.
+      for (final slowCall in [1, 3]) {
+        final bridge = _OpenAlbum(root, image, movie);
+        final started = Completer<void>(), resume = Completer<void>();
+        final calls = <String>[];
+        bridge.beforeRetain = (id) async {
+          calls.add(id);
+          if (calls.length == slowCall) {
+            started.complete();
+            await resume.future;
+          }
+        };
+        final visit = openUploadingPhotoPicker(context,
+            bridge: bridge,
+            options: const PhotoPickerOptions(),
+            uploadSelection: (_, __) async => fail('unexpected upload'));
+        await bridge.ready.future;
+        final pending = expectLater(
+            bridge.confirm(const [
+              SelectedAsset(id: 'one', name: 'one'),
+              SelectedAsset(id: 'two', name: 'two')
+            ]),
+            throwsA(isA<PhotoPreparationCancelled>()));
+        await started.future.timeout(const Duration(seconds: 3));
+        bridge.preparation.cancel();
+        resume.complete();
+        await pending;
+        expect(calls, hasLength(slowCall));
+        expect(bridge.retained, 0);
+        bridge.route.complete(null);
+        expect((await visit).isCancelled, isTrue);
+      }
+    });
+  });
 
   testWidgets(
       'rejects forced still cropping with editing disabled before picking',

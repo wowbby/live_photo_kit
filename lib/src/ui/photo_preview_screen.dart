@@ -699,7 +699,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
     final reviewingRecording = selected.id == widget.recordedVideoId;
     final singleRecording = reviewingRecording && _assets.length == 1;
     const chrome = MediaStyle.canvas;
-    return PopScope(
+    final page = PopScope(
       canPop: !busy ||
           (_submitting &&
               _cancelRequested &&
@@ -1019,6 +1019,13 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
         ),
       ),
     );
+    return UploadConfirmationLayer(
+      ownsConfirmation: _submitting,
+      progress: widget.bridge.preparation,
+      indicatorBuilder: widget.bridge.options.uploadIndicatorBuilder,
+      onCancel: _cancelPreparation,
+      child: page,
+    );
   }
 
   Widget _selectionActions(SelectedAsset selected, MediaAsset? media, bool busy,
@@ -1044,18 +1051,10 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
           ],
         );
 
-    if (!_submitting) return actions(false);
-    return ListenableBuilder(
-      listenable: widget.bridge.preparation,
-      builder: (context, _) => widget.bridge.preparation.isUploading
-          ? UploadConfirmationBar(
-              indicatorBuilder: widget.bridge.options.uploadIndicatorBuilder,
-              progress: widget.bridge.preparation,
-              onCancel: _cancelPreparation)
-          : embedded
-              ? DelayedPickerFeedback(builder: actions)
-              : actions(true),
-    );
+    if (!_submitting || widget.bridge.preparation.isUploading) {
+      return actions(false);
+    }
+    return embedded ? DelayedPickerFeedback(builder: actions) : actions(true);
   }
 
   Widget _reviewTools(SelectedAsset selected, MediaAsset? media, bool busy,

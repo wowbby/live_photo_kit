@@ -10,6 +10,7 @@ class _OriginalSnapshots {
       List<PreparedPhoto> photos, MediaBridge bridge) async {
     final protected = <PreparedPhoto>[];
     for (final photo in photos) {
+      bridge.preparation.checkCancelled();
       final media = photo.media;
       if (photo.selected.capture != null ||
           media.status == 'unavailable' ||

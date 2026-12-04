@@ -118,7 +118,7 @@ photo in the picker or switching off motion there delivers the confirmed still.
 ```
 
 A still item contains `kind: "still"` and `imageUrl`. With `handleH5Call`, the
-album or preview stays open after confirmation. It shows “正在上传…” while the
+album or preview stays open after confirmation. A centered overlay shows “正在上传…” while the
 files are prepared and uploaded. Multiple selections show completed media
 items, counting a live photo after both files succeed. A single video shows
 the percentage written and reaches 100% when ESS confirms success. The host

@@ -93,45 +93,81 @@ class _Album {
 }
 
 void main() {
-  testWidgets(
-      'upload feedback stays outside the native grid and cancels only the attempt',
-      (tester) async {
-    final album = _Album();
-    final pending = Completer<void>();
-    await album.open(tester, confirm: (_) async {
-      final progress = album.bridge.preparation..begin(3, uploading: true);
-      try {
-        await progress.waitForRead(pending.future);
-      } finally {
-        progress.finish();
+  for (final count in [1, 9]) {
+    testWidgets(
+        'centered upload card tracks native cutout and cancellation, count $count',
+        (tester) async {
+      final album = _Album();
+      final pending = Completer<void>();
+      final drained = Completer<void>();
+      await album.open(tester, confirm: (_) async {
+        final progress = album.bridge.preparation
+          ..begin(count, uploading: true);
+        try {
+          await progress.waitForRead(pending.future);
+        } finally {
+          await drained.future;
+          progress.finish();
+        }
+      });
+      final complete = find.byKey(const Key('album-complete'));
+      final overlay = find.byKey(const Key('picker-upload-overlay'));
+      final card = find.byKey(const Key('picker-upload-card'));
+      Map viewport() =>
+          album.calls.lastWhere((c) => c.method == 'setViewport').arguments
+              as Map;
+      void checkCutout() {
+        final grid = tester.getRect(find.byType(OhosView));
+        final bounds = tester.getRect(card);
+        final scale = tester.view.devicePixelRatio;
+        final native = viewport();
+        expect(bounds.center, tester.getRect(overlay).center);
+        expect(grid.overlaps(bounds), isTrue);
+        expect(native['visible'], true);
+        expect(native['interactive'], false);
+        expect(native['cardLeft'],
+            closeTo((bounds.left - grid.left) * scale, 0.01));
+        expect(
+            native['cardTop'], closeTo((bounds.top - grid.top) * scale, 0.01));
+        expect(native['cardWidth'], closeTo(bounds.width * scale, 0.01));
+        expect(native['cardHeight'], closeTo(bounds.height * scale, 0.01));
       }
+
+      await tester.tap(complete);
+      await tester.pump();
+      await tester.pump();
+      checkCutout();
+      album.bridge.preparation
+          .reportUpload(completed: count == 1 ? 0 : 1, percent: 99);
+      await tester.pump();
+      await tester.pump();
+      expect(find.text(count == 1 ? '正在上传… 99%' : '正在上传… 1/9'), findsOneWidget);
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(find.byKey(const Key('picker-cancel-confirmation')), findsNothing);
+      checkCutout();
+      tester.view.physicalSize =
+          const Size(800, 1100) * tester.view.devicePixelRatio;
+      addTearDown(tester.view.resetPhysicalSize);
+      await tester.pump();
+      await tester.pump();
+      checkCutout();
+      await album.emit(tester, 'selectionChanged', {'uris': <String>[]});
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.tap(find.text('取消上传'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('正在取消…'), findsOneWidget);
+      checkCutout();
+      drained.complete();
+      await tester.pumpAndSettle();
+      expect(card, findsNothing);
+      expect(viewport().containsKey('cardWidth'), isFalse);
+      expect(viewport()['interactive'], true);
+      expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
+      pending.complete();
     });
-    await tester.tap(find.byKey(const Key('album-complete')));
-    await tester.pump();
-    expect(find.text('正在上传…'), findsOneWidget);
-    album.bridge.preparation.advance(2);
-    album.bridge.preparation.reportUpload(completed: 1);
-    await tester.pump();
-    expect(find.text('正在上传… 1/3'), findsOneWidget);
-    final grid = tester.getRect(find.byType(OhosView));
-    expect(tester.getRect(find.text('取消上传')).top, greaterThan(grid.bottom));
-    final viewport =
-        album.calls.lastWhere((c) => c.method == 'setViewport').arguments;
-    expect(viewport, containsPair('visible', true));
-    expect(viewport, containsPair('interactive', false));
-    await album.emit(tester, 'selectionChanged', {'uris': <String>[]});
-    await tester.binding.handlePopRoute();
-    await tester.pump();
-    await tester.tap(find.text('取消上传'));
-    await tester.pumpAndSettle();
-    expect(find.text('取消上传'), findsNothing);
-    expect(
-        tester
-            .widget<FilledButton>(find.byKey(const Key('album-complete')))
-            .onPressed,
-        isNotNull);
-    pending.complete();
-  });
+  }
 
   testWidgets('slow completion keeps the system grid and action bar in place',
       (tester) async {

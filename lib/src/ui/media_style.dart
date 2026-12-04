@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
@@ -134,17 +135,83 @@ class CancelPickerConfirmation extends StatelessWidget {
       );
 }
 
-/// The alternate action bar stays inside the picker and leaves the album visible.
-class UploadConfirmationBar extends StatelessWidget {
-  const UploadConfirmationBar({
+/// Keeps the full picker mounted behind its modal upload feedback. Wrap the
+/// whole page, including its app bar, so the card is centered on the screen.
+class UploadConfirmationLayer extends StatelessWidget {
+  const UploadConfirmationLayer({
     super.key,
+    required this.child,
+    required this.progress,
+    required this.ownsConfirmation,
+    required this.onCancel,
+    this.indicatorBuilder,
+    this.cardBoundsKey,
+  });
+
+  final Widget child;
+  final PhotoPreparation progress;
+  final bool ownsConfirmation;
+  final VoidCallback onCancel;
+  final WidgetBuilder? indicatorBuilder;
+  final GlobalKey? cardBoundsKey;
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: progress,
+        child: child,
+        builder: (context, page) {
+          final visible = ownsConfirmation && progress.isUploading;
+          final padding = MediaQuery.paddingOf(context);
+          return PopScope(
+            canPop: !visible,
+            child: Stack(fit: StackFit.expand, children: [
+              ExcludeFocus(
+                excluding: visible,
+                child: ExcludeSemantics(excluding: visible, child: page!),
+              ),
+              if (visible) ...[
+                const ModalBarrier(
+                  key: Key('picker-upload-overlay'),
+                  color: Colors.black38,
+                  dismissible: false,
+                  barrierSemanticsDismissible: false,
+                ),
+                Center(
+                  child: Padding(
+                    // Symmetric clearance keeps the visual center even on devices
+                    // with a deeper top inset or a side cutout in landscape.
+                    padding: EdgeInsets.symmetric(
+                      horizontal: math.max(padding.left, padding.right),
+                      vertical: math.max(padding.top, padding.bottom),
+                    ),
+                    child: SingleChildScrollView(
+                      child: _UploadConfirmationCard(
+                        progress: progress,
+                        onCancel: onCancel,
+                        indicatorBuilder: indicatorBuilder,
+                        cardBoundsKey: cardBoundsKey,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ]),
+          );
+        },
+      );
+}
+
+class _UploadConfirmationCard extends StatelessWidget {
+  const _UploadConfirmationCard({
     required this.progress,
     required this.onCancel,
     this.indicatorBuilder,
+    this.cardBoundsKey,
   });
   final PhotoPreparation progress;
   final VoidCallback onCancel;
   final WidgetBuilder? indicatorBuilder;
+  final GlobalKey? cardBoundsKey;
 
   @override
   Widget build(BuildContext context) {
@@ -156,10 +223,12 @@ class UploadConfirmationBar extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         child: ClipRRect(
+          key: const Key('picker-upload-card'),
           borderRadius: BorderRadius.circular(13),
           child: BackdropFilter(
             filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
             child: Material(
+              key: cardBoundsKey,
               color: const Color(0x99000000),
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(18, 16, 18, 4),

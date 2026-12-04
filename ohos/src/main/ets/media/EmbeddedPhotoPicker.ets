@@ -1,4 +1,5 @@
 import common from '@ohos.app.ability.common';
+import { PathShape } from '@ohos.arkui.shape';
 import { BusinessError } from '@ohos.base';
 import deviceInfo from '@ohos.deviceInfo';
 import fs from '@ohos.file.fs';
@@ -37,6 +38,8 @@ class PhotoPickerViewport {
   visible: boolean = false;
 
   interactive: boolean = true;
+  // SVG clip commands use physical px, just like the Flutter viewport.
+  cardCutout: string = '';
 
   constructor(left: number = 0, top: number = 0, width: number = 1, height: number = 1,
     visible: boolean = false, interactive: boolean = true) {
@@ -46,6 +49,21 @@ class PhotoPickerViewport {
     this.height = height;
     this.visible = visible;
     this.interactive = interactive;
+  }
+
+  setCard(left: number, top: number, width: number, height: number, radius: number): void {
+    if (this.interactive || ![left, top, width, height, radius].every((n: number) => Number.isFinite(n)) ||
+        width <= 0 || height <= 0) return;
+    const right = left + width;
+    const bottom = top + height;
+    const r = Math.max(0, Math.min(radius, width / 2, height / 2));
+    // Opposite winding cuts just the rounded Flutter card out of the system
+    // picker. Preserve the same native component, thumbnails and scroll offset.
+    this.cardCutout = `M 0 0 H ${this.width} V ${this.height} H 0 Z ` +
+      `M ${left + r} ${top} A ${r} ${r} 0 0 0 ${left} ${top + r} V ${bottom - r} ` +
+      `A ${r} ${r} 0 0 0 ${left + r} ${bottom} H ${right - r} ` +
+      `A ${r} ${r} 0 0 0 ${right} ${bottom - r} V ${top + r} ` +
+      `A ${r} ${r} 0 0 0 ${right - r} ${top} Z`;
   }
 }
 
@@ -580,6 +598,9 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     }
     const interactive = call.argument('interactive') !== false;
     this.viewport = new PhotoPickerViewport(left, top, width, height, visible, interactive);
+    this.viewport.setCard(call.argument('cardLeft') as number, call.argument('cardTop') as number,
+      call.argument('cardWidth') as number, call.argument('cardHeight') as number,
+      call.argument('cardRadius') as number);
     AppStorage.setOrCreate(PICKER_OVERLAY_VIEWPORT, this.viewport);
   }
 
@@ -645,19 +666,25 @@ export struct EmbeddedPhotoPickerOverlay {
   @StorageLink('livePhotoPickerPageVisible') private pageVisible: boolean = true;
 
   build() {
-    Column() {
+    Stack() {
       // A new owner must create a fresh system component. Merely hiding the
       // current owner leaves its controller, selection, and scroll state alive.
       ForEach(this.activeView ? [this.activeView] : [], (view: EmbeddedPhotoPickerView) => {
         EmbeddedPhotoPicker({ view: view })
       }, (view: EmbeddedPhotoPickerView) => view.overlayOwner)
+      if (this.viewport.cardCutout.length > 0) {
+        // Flutter draws the same black38 scrim over the surrounding app chrome.
+        Blank().width('100%').height('100%').backgroundColor('#61000000')
+      }
     }
     .width(px2vp(this.viewport.width))
     .height(px2vp(this.viewport.height))
     .position({ x: px2vp(this.viewport.left), y: px2vp(this.viewport.top) })
     .visibility(this.activeView && this.viewport.visible && this.pageVisible ? Visibility.Visible : Visibility.Hidden)
     .hitTestBehavior(this.viewport.interactive ? HitTestMode.Default : HitTestMode.None)
-    .clip(true)
+    .accessibilityLevel(this.viewport.cardCutout.length > 0 ? 'no-hide-descendants' : 'auto')
+    .clipShape(new PathShape({ commands: this.viewport.cardCutout ||
+      `M 0 0 H ${this.viewport.width} V ${this.viewport.height} H 0 Z` }))
   }
 }
 

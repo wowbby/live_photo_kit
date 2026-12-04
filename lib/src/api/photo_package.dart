@@ -279,8 +279,11 @@ String _safeName(String value) {
 // Acquire the entire batch before the first asynchronous copy. Nesting keeps
 // earlier leases held until all copies complete, and unwinds on any failure.
 Future<T> _withBatchResources<T>(List<PhotoItem> items,
-    {required bool includeOriginals, required Future<T> Function() action}) {
+    {required bool includeOriginals,
+    required Future<T> Function() action,
+    void Function()? checkCancelled}) {
   Future<T> acquire(int index) async {
+    checkCancelled?.call();
     if (index == items.length) return action();
     final item = items[index];
     final nativePaths =
@@ -311,23 +314,26 @@ Future<T> _withBatchResources<T>(List<PhotoItem> items,
   return acquire(0);
 }
 
-Future<void> _validatePreparedResult(PhotoPickerResult result) =>
-    _withBatchResources(result.items, includeOriginals: false,
-        action: () async {
+Future<void> _validatePreparedResult(PhotoPickerResult result,
+        {void Function()? checkCancelled}) =>
+    _withBatchResources(result.items,
+        includeOriginals: false,
+        checkCancelled: checkCancelled, action: () async {
       for (final item in result.items) {
-        try {
-          for (final file in {...item.deliveryFiles, item.previewFile}) {
+        for (final file in {...item.deliveryFiles, item.previewFile}) {
+          checkCancelled?.call();
+          try {
             final stat = await File(file.path).stat();
             if (stat.type != FileSystemEntityType.file ||
                 stat.size != file.bytes ||
                 file.bytes <= 0) {
               throw const FileSystemException('交付文件已失效');
             }
+          } catch (error) {
+            throw PhotoKitException(PhotoKitErrorCode.sourceUnavailable,
+                '本批次照片资源已失效，请减少照片数量或重新选择后重试。',
+                assetId: item.sourceId, retryable: true, cause: error);
           }
-        } catch (error) {
-          throw PhotoKitException(PhotoKitErrorCode.sourceUnavailable,
-              '本批次照片资源已失效，请减少照片数量或重新选择后重试。',
-              assetId: item.sourceId, retryable: true, cause: error);
         }
       }
     });

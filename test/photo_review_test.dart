@@ -332,6 +332,8 @@ void main() {
   testWidgets(
       'preview owns its upload, retains it under a cover and cancels on removal',
       (tester) async {
+    tester.view.padding = const FakeViewPadding(top: 47, bottom: 21);
+    addTearDown(tester.view.resetPadding);
     await mount(tester);
     final pending = Completer<void>();
     final preview = MaterialPageRoute<void>(
@@ -353,6 +355,17 @@ void main() {
     await tester.tap(find.byKey(const Key('preview-selection-done')));
     await tester.pump();
     expect(find.text('正在上传…'), findsOneWidget);
+    final screen =
+        Offset.zero & (tester.view.physicalSize / tester.view.devicePixelRatio);
+    expect(
+        tester.getRect(find.byKey(const Key('picker-upload-overlay'))), screen);
+    expect(tester.getCenter(find.byKey(const Key('picker-upload-card'))),
+        screen.center);
+    // A tap on the obscured toolbar or bottom selection controls stays in this attempt.
+    await tester.tapAt(screen.topLeft + const Offset(24, 56));
+    await tester.tapAt(screen.bottomRight - const Offset(32, 32));
+    await tester.pump();
+    expect(find.text('取消上传'), findsOneWidget);
     bridge.preparation.reportUpload(completed: 1);
     await tester.pump();
     expect(find.text('正在上传… 1/2'), findsOneWidget);

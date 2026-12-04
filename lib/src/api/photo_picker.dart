@@ -350,6 +350,7 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
             onProgress: bridge.preparation.advance,
             checkCancelled: bridge.preparation.checkCancelled);
         var protected = await originals.protect(photos, bridge);
+        bridge.preparation.checkCancelled();
         if (options.requireStillCropOnConfirm) {
           if (!context.mounted) throw const PhotoPreparationCancelled();
           final cropped = await android_album.confirmStillPhotoCrops(
@@ -367,7 +368,8 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
             _validateAlbumItem(item, options);
           }
         }
-        await _validatePreparedResult(candidate);
+        await _validatePreparedResult(candidate,
+            checkCancelled: bridge.preparation.checkCancelled);
         bridge.preparation.checkCancelled();
         await validateSelection?.call(candidate.items);
         bridge.preparation.checkCancelled();

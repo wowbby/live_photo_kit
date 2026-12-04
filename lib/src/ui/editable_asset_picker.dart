@@ -323,37 +323,29 @@ class EditableAssetPickerDelegate
             _markClosing();
           }
         },
-        child: Stack(children: [
-          ExcludeSemantics(
-              excluding: _completing && bridge.preparation.isUploading,
-              child: AbsorbPointer(
-                  absorbing: (_completing &&
-                          (!embeddedAlbum || bridge.preparation.isUploading)) ||
-                      _capturing ||
-                      _checkingVideo,
-                  child: super.build(context))),
-          if (_checkingVideo)
-            const Align(
-                alignment: Alignment.topCenter,
-                child: LinearProgressIndicator(color: MediaStyle.accent)),
-          if (_completing && bridge.preparation.isUploading)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: Material(
-                  color: MediaStyle.surface,
-                  child: SafeArea(
-                      top: false,
-                      child: UploadConfirmationBar(
-                          indicatorBuilder:
-                              bridge.options.uploadIndicatorBuilder,
-                          progress: bridge.preparation,
-                          onCancel: bridge.preparation.cancel))),
-            )
-          else if (_capturing || (_completing && !embeddedAlbum))
-            Positioned.fill(child: _preparationOverlay()),
-        ]),
+        child: UploadConfirmationLayer(
+          ownsConfirmation: _completing,
+          progress: bridge.preparation,
+          indicatorBuilder: bridge.options.uploadIndicatorBuilder,
+          onCancel: bridge.preparation.cancel,
+          child: Stack(children: [
+            AbsorbPointer(
+              absorbing: (_completing && !embeddedAlbum) ||
+                  _capturing ||
+                  _checkingVideo,
+              child: super.build(context),
+            ),
+            if (_checkingVideo)
+              const Align(
+                  alignment: Alignment.topCenter,
+                  child: LinearProgressIndicator(color: MediaStyle.accent)),
+            if (_capturing ||
+                (_completing &&
+                    !embeddedAlbum &&
+                    !bridge.preparation.isUploading))
+              Positioned.fill(child: _preparationOverlay()),
+          ]),
+        ),
       ),
     );
   }
@@ -562,7 +554,9 @@ class EditableAssetPickerDelegate
               child: Padding(
                   padding: EdgeInsets.only(
                       bottom: MediaQuery.paddingOf(context).bottom),
-                  child: _completing && embeddedAlbum
+                  child: _completing &&
+                          embeddedAlbum &&
+                          !bridge.preparation.isUploading
                       ? DelayedPickerFeedback(
                           builder: (spinning) => _actionBar(context, spinning))
                       : _actionBar(context, false))),

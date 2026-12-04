@@ -54,6 +54,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   };
   late List<String> _ids = _versions.keys.toList();
   final _displayedPaths = <String, String>{};
+  final _uploadCardKey = GlobalKey();
   final _gridKey = GlobalKey();
   Animation<double>? _routeAnimation;
   Animation<double>? _coverAnimation;
@@ -171,6 +172,15 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
           // Navigator.pop completes before that secondary animation settles.
           // Keep the native sibling hidden until its global bounds are final.
           (_coverAnimation == null || _coverAnimation!.isDismissed);
+      final card = _uploadCardKey.currentContext?.findRenderObject();
+      Rect? cutout;
+      if (_completing &&
+          widget.bridge.preparation.isUploading &&
+          card is RenderBox &&
+          card.attached &&
+          card.hasSize) {
+        cutout = (card.localToGlobal(Offset.zero) - origin) & card.size;
+      }
       final viewport = <String, Object>{
         'left': origin.dx * scale,
         'top': origin.dy * scale,
@@ -178,10 +188,20 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
         'height': box.size.height * scale,
         'visible': visible,
         'interactive': !_completing && !_viewing,
+        // The real system grid is above Flutter. Keep its thumbnails visible
+        // around the part occupied by the Flutter card and pass taps through.
+        if (cutout != null) ...{
+          'cardLeft': cutout.left * scale,
+          'cardTop': cutout.top * scale,
+          'cardWidth': cutout.width * scale,
+          'cardHeight': cutout.height * scale,
+          'cardRadius': 13 * scale,
+        },
       };
       if (_lastViewport != null &&
           viewport.entries
-              .every((entry) => _lastViewport![entry.key] == entry.value)) {
+              .every((entry) => _lastViewport![entry.key] == entry.value) &&
+          viewport.length == _lastViewport!.length) {
         return;
       }
       // System PhotoPicker cannot export pixels into OhosView's texture. Its
@@ -679,7 +699,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
     final editCandidates =
         _selection.where((a) => !_inNativePreview || a.id == _currentUri);
     final canEdit = enabled && editCandidates.any((a) => _videoType(a) != true);
-    return Theme(
+    final page = Theme(
         data: MediaStyle.theme,
         child: PopScope(
           canPop: !_inNativePreview &&
@@ -819,14 +839,8 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                     child: Text('勾选这张照片后可编辑',
                         style: TextStyle(color: Colors.white70, fontSize: 12)),
                   ),
-                if (_completing && widget.bridge.preparation.isUploading)
-                  UploadConfirmationBar(
-                      indicatorBuilder:
-                          widget.bridge.options.uploadIndicatorBuilder,
-                      progress: widget.bridge.preparation,
-                      onCancel: widget.bridge.preparation.cancel)
-                else if (!_choosingAlbum)
-                  if (_completing)
+                if (!_choosingAlbum)
+                  if (_completing && !widget.bridge.preparation.isUploading)
                     DelayedPickerFeedback(
                         builder: (spinning) => _actionBar(
                             available, enabled, current, canEdit, spinning))
@@ -836,6 +850,14 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
             ),
           ),
         ));
+    return UploadConfirmationLayer(
+      progress: widget.bridge.preparation,
+      ownsConfirmation: _completing,
+      onCancel: widget.bridge.preparation.cancel,
+      indicatorBuilder: widget.bridge.options.uploadIndicatorBuilder,
+      cardBoundsKey: _uploadCardKey,
+      child: page,
+    );
   }
 
   Widget _actionBar(bool available, bool enabled, String? current, bool canEdit,
