@@ -90,6 +90,20 @@ class LivePhotoKitPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activity
                         importedSizes.remove(id)?.let { importBytes.addAndGet(-it) }
                         result.success(null)
                     }
+                    "hasMotionBadge" -> {
+                        val id = call.argument<String>("assetId")?.toLongOrNull()
+                        if (id == null) result.success(false) else badgeWorker.execute {
+                            val marked = try {
+                                val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+                                contentResolver.openFileDescriptor(uri, "r")?.use { descriptor ->
+                                    MotionPhotoParser.hasMotionBadge(File("/proc/self/fd/${descriptor.fd}"))
+                                } == true
+                            } catch (_: Exception) {
+                                false
+                            }
+                            runOnUiThread { result.success(marked) }
+                        }
+                    }
                     "inspect" -> {
                         val id = call.argument<String>("assetId")
                         if (id == null || !id.matches(Regex("[0-9]+")) || id.toLongOrNull() == null) {
@@ -573,6 +587,7 @@ class LivePhotoKitPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activity
     companion object {
         // Serial ownership survives Activity recreation together with ResourceCache.
         private val mediaWorker = Executors.newSingleThreadExecutor()
+        private val badgeWorker = Executors.newSingleThreadExecutor()
         private const val PREVIEW_REQUEST = 0x4C50
         private const val MAX_CONTAINER_BYTES = 1024L * 1024 * 1024
     }

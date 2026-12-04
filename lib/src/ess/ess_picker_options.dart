@@ -10,6 +10,10 @@ PhotoPickerOptions? parseEssPickerOptions(Map<String, dynamic> arguments,
   final allowLivePhoto = arguments.containsKey('allowLivePhoto')
       ? arguments['allowLivePhoto']
       : false;
+  final allowDoodle =
+      arguments.containsKey('allowDoodle') ? arguments['allowDoodle'] : false;
+  final allowText =
+      arguments.containsKey('allowText') ? arguments['allowText'] : false;
   final allowEditing =
       arguments.containsKey('allowEditing') ? arguments['allowEditing'] : true;
   final requireCrop = arguments.containsKey('requireCropOnConfirm')
@@ -20,12 +24,20 @@ PhotoPickerOptions? parseEssPickerOptions(Map<String, dynamic> arguments,
       types.isEmpty ||
       types.any((type) => type != 'photo' && type != 'video') ||
       allowLivePhoto is! bool ||
+      allowDoodle is! bool ||
+      allowText is! bool ||
       allowEditing is! bool ||
       requireCrop is! bool ||
       (requireCrop && !allowEditing)) {
     return null;
   }
 
+  final defaultRatio = PhotoCropRatio.values
+      .where((ratio) => ratio.value == arguments['defaultCropRatio'])
+      .firstOrNull;
+  if (arguments.containsKey('defaultCropRatio') && defaultRatio == null) {
+    return null;
+  }
   final mode = !types.contains('photo')
       ? PhotoMediaMode.videoOnly
       : types.contains('video')
@@ -34,7 +46,10 @@ PhotoPickerOptions? parseEssPickerOptions(Map<String, dynamic> arguments,
   return PhotoPickerOptions(
       maxCount: maxCount,
       albumMode: mode,
+      defaultCropRatio: defaultRatio,
       allowLivePhoto: allowLivePhoto,
+      allowDoodle: allowDoodle,
+      allowText: allowText,
       allowEditing: allowEditing,
       requireStillCropOnConfirm: requireCrop,
       uploadIndicatorBuilder: uploadIndicatorBuilder,

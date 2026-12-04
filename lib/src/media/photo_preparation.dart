@@ -96,6 +96,13 @@ class PhotoPreparation extends ChangeNotifier {
   }
 }
 
+class PhotoUploadSizeExceeded implements Exception {
+  const PhotoUploadSizeExceeded();
+
+  @override
+  String toString() => '超过单次可上传的照片大小上限';
+}
+
 class PhotoPreparationCancelled implements Exception {
   const PhotoPreparationCancelled();
 }

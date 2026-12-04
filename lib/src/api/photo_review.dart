@@ -3,6 +3,8 @@ part of 'photo_picker.dart';
 Future<PhotoPickerResult> _reviewPhotos(BuildContext context,
     {required List<PhotoItem> items,
     required int initialIndex,
+    required bool allowDoodle,
+    required bool allowText,
     required String confirmText}) async {
   final selection = List<PhotoItem>.unmodifiable(items);
   if (selection.isEmpty ||
@@ -31,6 +33,8 @@ Future<PhotoPickerResult> _reviewPhotos(BuildContext context,
       bridge: bridge,
       options: PhotoPickerOptions(
           maxCount: selection.length,
+          allowDoodle: allowDoodle,
+          allowText: allowText,
           allowExtendedLimits: selection.length > 9,
           confirmText: confirmText),
       initialSelection: selection,
@@ -69,6 +73,8 @@ class _ReviewMediaBridge extends MediaBridge {
 
   @override
   String get platform => source.platform;
+  @override
+  PhotoPickerOptions get options => source.options;
   @override
   PhotoPreparation get preparation => source.preparation;
   @override

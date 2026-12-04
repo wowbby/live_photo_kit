@@ -467,7 +467,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
         // first, inspecting an unknown candidate only when edit is requested.
         final editable = _inNativePreview
             ? candidates.where((a) => a.id == current)
-            : candidates;
+            : candidates.reversed;
         index = -1;
         for (final asset in editable) {
           final video = _videoType(asset) ??
@@ -637,6 +637,11 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
       }
     } on PhotoPreparationCancelled {
       // Keep the existing selection for retry.
+    } on PhotoUploadSizeExceeded catch (error) {
+      if (mounted) {
+        final fallback = showPhotoUploadSizeToast(context, error);
+        if (fallback != null) setState(() => _notice = fallback);
+      }
     } catch (error) {
       _showError(error);
     } finally {

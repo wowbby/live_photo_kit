@@ -183,6 +183,32 @@ void main() {
       variant:
           TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
 
+  testWidgets(
+      'over-limit upload shows a temporary message and keeps the checked tile',
+      (tester) async {
+    final album = _Album();
+    await album.open(tester, uploading: true);
+    await tester.tap(complete);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.byKey(const Key('picker-upload-card')), findsOneWidget);
+    album.read.completeError(const PhotoUploadSizeExceeded());
+    await tester.pumpAndSettle();
+    expect(find.text('超过单次可上传的照片大小上限'), findsOneWidget);
+    expect(find.byKey(const Key('picker-upload-card')), findsNothing);
+    expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(find.text('超过单次可上传的照片大小上限'), findsNothing);
+    await tester.tap(find.byKey(const Key('album-select-photo')).hitTestable());
+    await tester.pump();
+    expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+  },
+      variant:
+          TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
   testWidgets('a fast single image completes without showing preparation text',
       (tester) async {
     final album = _Album();

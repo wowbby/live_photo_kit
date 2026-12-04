@@ -21,6 +21,28 @@ public final class MotionPhotoParser {
         private List<long[]> xmpExtents = new ArrayList<>();
         Result state(String state,String message) { status=state;reason=message;return this; }
     }
+    /** For album badges only. Read XMP headers, without copying an original or decoding its video. */
+    public static boolean hasMotionBadge(File file) {
+        try (Input in = new Input(file)) {
+            String packet;
+            if (in.read() == 255 && in.read() == 216) {
+                JpegMetadata header = readJpeg(in, Math.min(file.length(), 2L * 1024 * 1024), true);
+                if (header.multiplePackets || header.extended) return false;
+                packet = header.packet;
+            } else {
+                packet = HeifContainer.read(file).xmp;
+            }
+            if (packet == null) return false;
+            Document metadata = parseXml(packet);
+            String motion = property(metadata, CAMERA, "MotionPhoto");
+            return motion.isEmpty()
+                    ? "1".equals(property(metadata, CAMERA, "MicroVideo"))
+                    : "1".equals(motion);
+        } catch (Exception unavailable) {
+            return false;
+        }
+    }
+
     public static Result inspect(File file) {
         Result result=new Result();
         try (Input in=new Input(file)) {
@@ -61,6 +83,9 @@ public final class MotionPhotoParser {
     }
     /** Starts immediately after SOI and stops at this image's structural EOI. */
     private static JpegMetadata readJpeg(Input in,long limit) throws IOException {
+        return readJpeg(in, limit, false);
+    }
+    private static JpegMetadata readJpeg(Input in,long limit,boolean headersOnly) throws IOException {
         JpegMetadata image=new JpegMetadata();
         boolean entropy=false;
         while (in.position < limit) {
@@ -74,7 +99,7 @@ public final class MotionPhotoParser {
                 if(in.read()!=255) throw new IOException("JPEG marker 无效");
                 do {marker=in.read();} while(marker==255);
             }
-            if(marker==0xd9) return image;
+            if(marker==0xd9 || (headersOnly && marker==0xda)) return image;
             if(marker==0xd8 || marker==0 || marker==1 || marker>=0xd0 && marker<=0xd7)
                 throw new IOException("JPEG marker 次序无效");
             int length=(in.read()<<8)+in.read();

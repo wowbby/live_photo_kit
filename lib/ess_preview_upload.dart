@@ -54,7 +54,14 @@ class EssPreviewUploader {
     final options = parseEssPickerOptions(arguments,
         embeddedInHostRoute: embeddedInHostRoute,
         uploadIndicatorBuilder: uploadIndicatorBuilder);
-    if (options == null) return _error('invalidArgument');
+    final maxUploadSizeMB = arguments['maxUploadSizeMB'];
+    if (options == null ||
+        (arguments.containsKey('maxUploadSizeMB') &&
+            (maxUploadSizeMB is! num ||
+                !maxUploadSizeMB.isFinite ||
+                maxUploadSizeMB <= 0))) {
+      return _error('invalidArgument');
+    }
     Map<String, Object?>? confirmed;
     return _visit(
       maxCount: options.maxCount,
@@ -71,7 +78,9 @@ class EssPreviewUploader {
         try {
           progress.checkCancelled();
           final result = await _uploadItems(items, options.maxCount,
-              attempt: attempt, progress: progress);
+              attempt: attempt,
+              progress: progress,
+              maxUploadSizeMB: maxUploadSizeMB);
           progress.checkCancelled();
           confirmed = result;
         } on EssUploadCancelled {
@@ -122,11 +131,20 @@ class EssPreviewUploader {
   }
 
   Future<Map<String, Object?>> _uploadItems(List<PhotoItem> items, int maxCount,
-      {EssUploadAttempt? attempt, PhotoPreparation? progress}) async {
+      {EssUploadAttempt? attempt,
+      PhotoPreparation? progress,
+      num? maxUploadSizeMB}) async {
     if (items.isEmpty || items.length > maxCount) {
       throw const _UploadFailure('invalidSelection');
     }
     final jobs = _uploadFiles(items);
+    if (maxUploadSizeMB != null) {
+      // The picker validated each final delivery file against its on-disk length.
+      final bytes = jobs.fold<int>(0, (total, job) => total + job.file.bytes);
+      if (bytes / (1024 * 1024) > maxUploadSizeMB) {
+        throw const PhotoUploadSizeExceeded();
+      }
+    }
     attempt?.checkCancelled();
     final login = _readToken();
     final token = await (attempt?.waitFor(login) ?? login);

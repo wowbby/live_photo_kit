@@ -7,6 +7,19 @@ import java.nio.file.Files;
 /** Host JVM tests: no Android API, network, private media, or mock parser. */
 public final class MotionPhotoParserTest {
     private static int count;
+
+    private static void badge(byte[] image, boolean expected) throws IOException {
+        File file = File.createTempFile("album-badge", ".img");
+        try {
+            Files.write(file.toPath(), image);
+            if (MotionPhotoParser.hasMotionBadge(file) != expected)
+                throw new AssertionError("wrong motion badge for fixture");
+            count++;
+        } finally {
+            Files.delete(file.toPath());
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         byte[] movie = concat(box("ftyp", "isom0000".getBytes()), box("moov", new byte[8]), box("mdat", new byte[]{1,2,3}));
         check("legacy JPEG range", jpeg(xmp("C:MicroVideo='1' C:MicroVideoVersion='1' C:MicroVideoOffset='" + movie.length + "'", ""), movie), "candidate");
@@ -17,6 +30,11 @@ public final class MotionPhotoParserTest {
         standalone(heif("avif",modern(movie.length,8,"").replace("image/jpeg","image/avif"),movie), "AVIF");
         standalone(jpeg(xmp("C:MotionPhoto='0' C:MicroVideo='1' C:MicroVideoOffset='"+movie.length+"'", ""),movie),
                 "disabled Motion Photo with retained MP4");
+        badge(jpeg(modern(movie.length, 0, ""), movie), true);
+        badge(heif("heic", modern(movie.length, 8, "").replace("image/jpeg","image/heic"), movie), true);
+        badge(jpeg(xmp("C:MicroVideo='1' C:MicroVideoOffset='" + movie.length + "'", ""), movie), true);
+        badge(jpeg(xmp("C:MotionPhoto='0' C:MicroVideo='1'", ""), movie), false);
+        badge(jpeg("", new byte[0]), false);
         check("ordinary JPEG", jpeg("", new byte[0]), "still");
         String gainMap = "<rdf:Description xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' "
                 + "xmlns:apdi='http://ns.apple.com/pixeldatainfo/1.0/' "

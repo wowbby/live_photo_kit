@@ -88,8 +88,11 @@ class _OpenAlbum extends MediaBridge {
       bool saveCapturedToAlbum = false,
       Future<void> Function(List<SelectedAsset>)? onConfirm}) async {
     openings++;
-    final items = assets.map((item) => item.selected).toList();
-    return await visit(() => onConfirm!(items), preparation) ? items : null;
+    List<SelectedAsset> selection() =>
+        assets.map((item) => item.selected).toList();
+    return await visit(() => onConfirm!(selection()), preparation)
+        ? selection()
+        : null;
   }
 }
 
@@ -289,6 +292,8 @@ void main() {
         .setMockMethodCallHandler(channel, null));
     for (final flags in [
       {'allowEditing': false, 'requireCropOnConfirm': true},
+      for (final bad in [null, '1', true, 0, -1, double.nan, double.infinity])
+        {'maxUploadSizeMB': bad},
       for (final key in [
         'allowLivePhoto',
         'allowEditing',
@@ -302,6 +307,40 @@ void main() {
     }
     expect(albumCalls, 0);
     expect(requests, isEmpty);
+  });
+
+  testWidgets(
+      'batch limit counts a live pair and allows a reduced selection exactly at the limit',
+      (tester) async {
+    await tester.pumpWidget(const SizedBox());
+    final context = tester.element(find.byType(SizedBox));
+    await tester.runAsync(() async {
+      final photos = [
+        media('pair', PhotoKind.live),
+        media('still', PhotoKind.still)
+      ];
+      final bridge = _OpenAlbum(root, photos, (confirm, _) async {
+        await expectLater(confirm(),
+            throwsA(predicate((e) => e.toString() == '超过单次可上传的照片大小上限')));
+        expect(requests, isEmpty);
+        expect(transport.puts, isEmpty);
+        expect(photos.map((item) => item.selected.id), ['pair', 'still']);
+        photos.removeLast();
+        await confirm();
+        return true;
+      });
+      final result = await EssPreviewUploader.withTransport(
+          transport: transport,
+          pickerBridge: bridge,
+          getAccessToken: () async => token).handleH5Call(context, {
+        'maxUploadSizeMB': 2 / (1024 * 1024),
+        'allowLivePhoto': true
+      });
+      expect(result['status'], 'success');
+      expect(bridge.openings, 1);
+      expect(transport.puts.map((job) => job.$1),
+          unorderedEquals(['pair.jpg', 'pair.mov']));
+    });
   });
 
   testWidgets(
@@ -515,6 +554,25 @@ void main() {
       leave.complete();
       expect(await pending, {'status': 'cancelled', 'items': []});
     });
+  });
+
+  test('annotation tools are independent opt-ins on each H5 call', () {
+    for (final draw in [true, false]) {
+      for (final text in [true, false]) {
+        final options = parseEssPickerOptions(
+            {'allowDoodle': draw, 'allowText': text},
+            embeddedInHostRoute: true)!;
+        expect((options.allowDoodle, options.allowText), (draw, text));
+      }
+    }
+    final defaults = parseEssPickerOptions({}, embeddedInHostRoute: true)!;
+    expect((defaults.allowDoodle, defaults.allowText), (false, false));
+    for (final key in ['allowDoodle', 'allowText']) {
+      for (final invalid in [null, 1, 'true']) {
+        expect(parseEssPickerOptions({key: invalid}, embeddedInHostRoute: true),
+            isNull);
+      }
+    }
   });
 
   test('maps each H5 editing mode to picker behavior for this call', () {

@@ -3,13 +3,16 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:live_photo_kit/src/api/photo_picker_options.dart';
 import 'package:live_photo_kit/src/media/media_asset.dart';
 import 'package:live_photo_kit/src/media/media_bridge.dart';
 import 'package:live_photo_kit/src/media/photo_edit.dart';
 import 'package:live_photo_kit/src/ui/photo_editor_screen.dart';
 
 class _EditorBridge extends MediaBridge {
-  _EditorBridge(this.root);
+  _EditorBridge(this.root, this.options);
+  @override
+  final PhotoPickerOptions options;
   final Directory root;
 
   @override
@@ -74,6 +77,7 @@ class EditorFixture {
     ValueChanged<PhotoEditResult?>? onResult,
     PhotoEditRecipe? initialRecipe,
     bool reduceMotion = false,
+    PhotoPickerOptions options = const PhotoPickerOptions(),
   }) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = size;
@@ -98,7 +102,7 @@ class EditorFixture {
                       context,
                       MaterialPageRoute(
                         builder: (_) => PhotoEditorScreen(
-                          bridge: _EditorBridge(root),
+                          bridge: _EditorBridge(root, options),
                           selected: const SelectedAsset(
                               id: 'sample', name: 'sample.png'),
                           original: original,

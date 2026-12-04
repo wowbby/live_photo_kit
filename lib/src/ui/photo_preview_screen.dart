@@ -343,12 +343,12 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       _playing = false;
       _inlineReady = false;
       _notice = error != null
-          ? '${describeMediaError(error)}${widget.onEdited == null ? ' 点击实况可重试。' : ''}'
+          ? '${describeMediaError(error)}${widget.onEdited == null ? ' 点击动态照片可重试。' : ''}'
           : played
               ? null
               : widget.onEdited == null
-                  ? '未能播放实况，点击实况可重试。'
-                  : '未能播放实况，请关闭后重新开启实况。';
+                  ? '未能播放动态照片，点击可重试。'
+                  : '未能播放动态照片，请关闭后重新开启动效。';
     });
     _removePlayerAfterCover(generation);
   }
@@ -497,13 +497,16 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       _publishIfCurrent();
     } catch (error) {
       if (mounted) {
+        final notice = switch (error) {
+          _ when _cancelRequested || error is PhotoPreparationCancelled => null,
+          PhotoUploadSizeExceeded() => showPhotoUploadSizeToast(context, error),
+          _ => describeMediaError(error),
+        };
         setState(() {
           _pendingConfirmation = null;
           _navigating = false;
           _submitting = false;
-          _notice = _cancelRequested || error is PhotoPreparationCancelled
-              ? null
-              : describeMediaError(error);
+          _notice = notice;
         });
       }
     }
@@ -603,8 +606,8 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
           builder: (context) => Theme(
               data: MediaStyle.theme,
               child: AlertDialog(
-                title: const Text('编辑将关闭实况效果'),
-                content: const Text('编辑后将使用静态副本，原始实况照片仍会保留。'),
+                title: const Text('编辑将关闭动态效果'),
+                content: const Text('编辑后将使用静态副本，原始动态照片仍会保留。'),
                 actions: [
                   TextButton(
                       onPressed: () => Navigator.pop(context, false),
@@ -787,9 +790,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                           setState(() {
                             _index = index;
                             _selectionCheck = null;
-                            if (widget.onEdited == null) {
-                              _autoAttempted.remove(_assets[index].id);
-                            }
+                            _autoAttempted.remove(_assets[index].id);
                             _details.remove(_assets[index].id);
                             _notice = null;
                           });
@@ -892,7 +893,10 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                                             ? Icons.radio_button_unchecked
                                             : Icons.motion_photos_on,
                                         size: 21),
-                                    label: const Text('实况'),
+                                    label: Text(selected.edit == null &&
+                                            !selected.motionEnabled
+                                        ? '动态已关闭 · 仅使用静态照片'
+                                        : '动态'),
                                   ),
                                 ),
                               if (widget.onEdited == null)
@@ -908,7 +912,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                                       disabledForegroundColor: Colors.white70),
                                   icon: const Icon(Icons.motion_photos_on,
                                       size: 21),
-                                  label: const Text('实况'),
+                                  label: const Text('播放动态照片'),
                                 ),
                             ]),
                           )),

@@ -194,7 +194,7 @@ void main() {
         await Future<void>.delayed(const Duration(milliseconds: 20));
         await tester.pump();
         expect(find.text('1 / 1'), findsOneWidget);
-        expect(find.text('实况'), findsNothing);
+        expect(find.byKey(const Key('preview-motion-replay')), findsNothing);
         final rendered = tester.widgetList<RawImage>(find.byType(RawImage));
         expect(
             rendered.any((widget) =>

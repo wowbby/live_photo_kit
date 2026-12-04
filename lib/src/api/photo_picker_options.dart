@@ -1,5 +1,8 @@
 import 'package:flutter/widgets.dart' show WidgetBuilder;
 
+import 'photo_crop_ratio.dart';
+export 'photo_crop_ratio.dart';
+
 /// Media types offered by a single entry point. Photos include live photos.
 enum PhotoMediaMode {
   photoOnly,
@@ -16,6 +19,8 @@ class PhotoPickerOptions {
       this.confirmText = '完成',
       this.allowEditing = true,
       this.allowLivePhoto = true,
+      this.allowDoodle = false,
+      this.allowText = false,
       this.enableCamera = false,
       this.albumMode = PhotoMediaMode.photoOnly,
       this.captureMode = PhotoMediaMode.photoOnly,
@@ -25,6 +30,7 @@ class PhotoPickerOptions {
       this.showOriginalChoice = false,
       this.requireCropOnConfirm = false,
       this.requireStillCropOnConfirm = false,
+      this.defaultCropRatio,
       this.selectionEnabled = true,
       this.allowExtendedLimits = false,
       this.ohosAlbumRequestId,
@@ -48,6 +54,9 @@ class PhotoPickerOptions {
   /// Deliver album Live Photos as a single still when disabled; videos stay videos.
   final bool allowLivePhoto;
 
+  /// Independently opt in to freehand drawing and text annotations in the editor.
+  final bool allowDoodle, allowText;
+
   /// The album and camera may offer different media types.
   final PhotoMediaMode albumMode, captureMode;
 
@@ -60,6 +69,9 @@ class PhotoPickerOptions {
   /// Use the current Photos rendition for stills, paired Live Photos and videos.
   final bool currentIOSAlbumMedia;
   final bool showOriginalChoice, requireCropOnConfirm, selectionEnabled;
+
+  /// Open the editor at this ratio for a new edit. Existing edits keep their crop.
+  final PhotoCropRatio? defaultCropRatio;
 
   /// Start in crop mode on confirmation of each unedited ordinary still photo.
   /// Requires [allowEditing].

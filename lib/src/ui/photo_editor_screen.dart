@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../api/photo_crop_ratio.dart';
 import '../media/media_asset.dart';
 import '../media/media_bridge.dart';
 import '../media/photo_edit.dart';
@@ -60,7 +61,10 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
   @override
   void initState() {
     super.initState();
-    if (widget.startInCropMode) _tool = _Tool.crop;
+    if (widget.startInCropMode ||
+        widget.bridge.options.defaultCropRatio != null) {
+      _tool = _Tool.crop;
+    }
     _gridOpacity = AnimationController(
         vsync: this, duration: const Duration(milliseconds: 320));
     _load();
@@ -95,6 +99,10 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
       setState(() {
         _image?.dispose();
         _image = image;
+        final preset = widget.bridge.options.defaultCropRatio;
+        if (widget.initialEdit == null && preset != null) {
+          _recipe = _presetCrop(_recipe, preset);
+        }
       });
     } catch (error) {
       if (mounted) {
@@ -169,14 +177,60 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
       ? Size(_image!.height.toDouble(), _image!.width.toDouble())
       : Size(_image!.width.toDouble(), _image!.height.toDouble());
 
-  void _setAspect(double? ratio) {
-    final imageRatio = _rotatedSize.aspectRatio;
-    final normalizedRatio = (ratio ?? imageRatio) / imageRatio;
-    final width = math.min(1.0, normalizedRatio);
-    final height = math.min(1.0, 1 / normalizedRatio);
-    _commit(_recipe.copyWith(
-        crop: Rect.fromCenter(
-            center: const Offset(.5, .5), width: width, height: height)));
+  // The recipe uses normalized image coordinates; the requested ratio is in pixels.
+  PhotoEditRecipe _presetCrop(PhotoEditRecipe recipe, PhotoCropRatio ratio,
+      {Rect? around}) {
+    final sourceRatio = recipe.quarterTurns.isOdd
+        ? _image!.height / _image!.width
+        : _image!.width / _image!.height;
+    final normalizedRatio = (ratio.aspectRatio ?? sourceRatio) / sourceRatio;
+    final maxWidth = math.min(1.0, normalizedRatio);
+    final width = around == null
+        ? maxWidth
+        : math.min(maxWidth,
+            math.sqrt(around.width * around.height * normalizedRatio));
+    final height = width / normalizedRatio;
+    final center = around?.center ?? const Offset(.5, .5);
+    final left = (center.dx - width / 2).clamp(0.0, 1.0 - width);
+    final top = (center.dy - height / 2).clamp(0.0, 1.0 - height);
+    return recipe.copyWith(
+        cropRatio: ratio, crop: Rect.fromLTWH(left, top, width, height));
+  }
+
+  void _rotate() {
+    final rotated = _recipe.rotateClockwise();
+    final ratio = rotated.cropRatio;
+    // Rotate the content while retaining the chosen output ratio.
+    _commit(ratio == null || ratio == PhotoCropRatio.original
+        ? rotated
+        : _presetCrop(rotated, ratio, around: rotated.crop));
+  }
+
+  Rect _resizeFixedCrop(Rect crop, Offset delta) {
+    // Scale about the opposite edge or corner. For a single-edge drag the
+    // opposite midpoint stays put and the other dimension expands symmetrically.
+    final handle = _cropHandle;
+    final anchor = Alignment(-handle.x, -handle.y).withinRect(crop);
+    final grip = handle.withinRect(crop);
+    final ray = grip - anchor;
+    final target = grip + delta - anchor;
+    final scale =
+        (target.dx * ray.dx + target.dy * ray.dy) / ray.distanceSquared;
+    double scaleLimit(double coordinate, double extent, double direction) {
+      if (direction < 0) return coordinate / extent;
+      if (direction > 0) return (1 - coordinate) / extent;
+      return 2 * math.min(coordinate, 1 - coordinate) / extent;
+    }
+
+    final maxScale = math.min(scaleLimit(anchor.dx, crop.width, handle.x),
+        scaleLimit(anchor.dy, crop.height, handle.y));
+    final minScale =
+        math.min(1.0, math.max(.06 / crop.width, .06 / crop.height));
+    final factor =
+        scale.clamp(math.min(minScale, maxScale), maxScale).toDouble();
+    return Rect.fromPoints(anchor + (crop.topLeft - anchor) * factor,
+            anchor + (crop.bottomRight - anchor) * factor)
+        .intersect(const Rect.fromLTWH(0, 0, 1, 1));
   }
 
   Offset _normalized(Offset point, Size size) => Offset(
@@ -277,6 +331,8 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
       if (_cropHandle == Alignment.center) {
         crop = crop.shift(Offset(delta.dx.clamp(-crop.left, 1 - crop.right),
             delta.dy.clamp(-crop.top, 1 - crop.bottom)));
+      } else if (before.cropRatio != null) {
+        crop = _resizeFixedCrop(crop, delta);
       } else {
         final minWidth = math.min(.06, crop.width);
         final minHeight = math.min(.06, crop.height);
@@ -511,21 +567,26 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
   Widget _toolOptions() => Column(mainAxisSize: MainAxisSize.min, children: [
         if (_tool == _Tool.crop)
           Wrap(alignment: WrapAlignment.center, children: [
-            for (final entry in <String, double?>{
-              '原比例': null,
-              '1:1': 1,
-              '4:3': 4 / 3,
-              '3:4': 3 / 4,
-              '16:9': 16 / 9
-            }.entries)
-              TextButton(
-                  onPressed: () => _setAspect(entry.value),
-                  child: Text(entry.key)),
+            for (final ratio in PhotoCropRatio.values)
+              Semantics(
+                selected: _recipe.cropRatio == ratio,
+                child: TextButton(
+                    style: _recipe.cropRatio == ratio
+                        ? TextButton.styleFrom(
+                            backgroundColor:
+                                MediaStyle.accent.withValues(alpha: .18))
+                        : null,
+                    onPressed: () => _commit(_presetCrop(_recipe, ratio)),
+                    child: Text(ratio.label)),
+              ),
             TextButton(
                 key: const Key('editor-reset'),
                 onPressed: _recipe.isIdentity
                     ? null
-                    : () => _commit(PhotoEditRecipe()),
+                    : () => _commit(PhotoEditRecipe(
+                        cropRatio: _recipe.cropRatio == null
+                            ? null
+                            : PhotoCropRatio.original)),
                 child: const Text('还原')),
           ])
         else ...[
@@ -649,20 +710,21 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
         child: SingleChildScrollView(
           scrollDirection: Axis.horizontal,
           child: Row(mainAxisSize: MainAxisSize.min, children: [
-            _toolButton(
-                '涂鸦', Icons.edit, 'editor-draw', () => _toggleTool(_Tool.draw),
-                selected: _tool == _Tool.draw),
-            _toolButton('文字', Icons.text_fields, 'editor-text',
-                () => _toggleTool(_Tool.text),
-                selected: _tool == _Tool.text),
+            if (widget.bridge.options.allowDoodle)
+              _toolButton('涂鸦', Icons.edit, 'editor-draw',
+                  () => _toggleTool(_Tool.draw),
+                  selected: _tool == _Tool.draw),
+            if (widget.bridge.options.allowText)
+              _toolButton('文字', Icons.text_fields, 'editor-text',
+                  () => _toggleTool(_Tool.text),
+                  selected: _tool == _Tool.text),
             _toolButton(
                 '裁剪', Icons.crop, 'editor-crop', () => _toggleTool(_Tool.crop),
                 selected: _tool == _Tool.crop),
             _toolButton('镜像', Icons.flip, 'editor-mirror',
                 () => _commit(_recipe.flipHorizontal()),
                 selected: _recipe.mirrored),
-            _toolButton('旋转', Icons.rotate_right, 'editor-rotate',
-                () => _commit(_recipe.rotateClockwise())),
+            _toolButton('旋转', Icons.rotate_right, 'editor-rotate', _rotate),
           ]),
         ),
       );

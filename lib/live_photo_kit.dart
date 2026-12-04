@@ -6,6 +6,7 @@ export 'src/api/photo_picker.dart'
         PhotoPicker,
         PhotoPreview,
         PhotoPickerOptions,
+        PhotoCropRatio,
         PhotoMediaMode,
         PhotoPickerResult,
         PhotoItem,

@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:live_photo_kit/src/media/media_asset.dart';
 import 'package:live_photo_kit/src/media/media_bridge.dart';
 import 'package:live_photo_kit/src/ui/editable_asset_picker.dart';
 import 'package:live_photo_kit/src/ui/media_style.dart';
@@ -16,7 +19,43 @@ class _Bridge extends MediaBridge {
   void preloadSelection(Iterable<String> assetIds) {}
 }
 
+class _EditBridge extends _Bridge {
+  final inspected = <String>[];
+  final pending = Completer<MediaAsset>();
+
+  @override
+  Future<MediaAsset> inspect(String id, {bool refresh = false}) {
+    inspected.add(id);
+    return pending.future;
+  }
+}
+
 void main() {
+  testWidgets(
+      'grid edit opens the most recently selected photo and skips videos',
+      (tester) async {
+    final album = _Album();
+    final bridge = _EditBridge();
+    final delegate = EditableAssetPickerDelegate(
+        bridge: bridge,
+        provider: album,
+        initialPermission: PermissionState.authorized,
+        initialSelection: const []);
+    album.selectedAssets = [
+      for (final id in ['first', 'latest', 'video'])
+        AssetEntity(
+            id: id, typeInt: id == 'video' ? 2 : 1, width: 32, height: 32)
+    ];
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (ctx) {
+      return TextButton(
+          onPressed: () => delegate.editSelected(ctx), child: const Text('编辑'));
+    })));
+    await tester.tap(find.text('编辑'));
+    expect(bridge.inspected.first, 'latest');
+    await tester.pumpWidget(const SizedBox.shrink());
+    delegate.dispose();
+  });
+
   testWidgets(
       'photos and videos show the selection order separately from the check',
       (tester) async {

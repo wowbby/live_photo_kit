@@ -11,6 +11,7 @@ import 'package:live_photo_kit/src/media/edit_draft_store.dart';
 import 'package:live_photo_kit/src/media/media_asset.dart';
 import 'package:live_photo_kit/src/media/media_bridge.dart';
 import 'package:live_photo_kit/src/media/photo_edit.dart';
+import 'package:live_photo_kit/src/media/photo_preparation.dart';
 import 'package:live_photo_kit/src/media/photo_submission.dart';
 import 'package:live_photo_kit/src/ui/media_style.dart';
 import 'package:live_photo_kit/src/ui/photo_preview_screen.dart';
@@ -327,6 +328,47 @@ void main() {
     await tester.pumpAndSettle();
     expect((await visit)!.single.id, 'a');
     expect(calls, 3);
+  });
+
+  testWidgets('upload size rejection keeps the selected preview open for retry',
+      (tester) async {
+    await mount(tester);
+    final submitted = <List<String>>[];
+    const selected = [
+      SelectedAsset(id: 'a', name: 'A'),
+      SelectedAsset(id: 'b', name: 'B'),
+    ];
+    final route = MaterialPageRoute<void>(
+        builder: (page) => PhotoPreviewScreen(
+              bridge: bridge,
+              assets: selected,
+              initialSelection: selected,
+              onComplete: (items) async {
+                submitted.add(items.map((item) => item.id).toList());
+                if (submitted.length == 1)
+                  throw const PhotoUploadSizeExceeded();
+              },
+              onConfirmed: (_) => Navigator.pop(page),
+            ));
+    Navigator.of(context).push(route);
+    await tester.pumpAndSettle();
+    final done = find.byKey(const Key('preview-selection-done'));
+    await tester.tap(done);
+    await tester.pumpAndSettle();
+    expect(route.isCurrent, isTrue);
+    expect(find.text('超过单次可上传的照片大小上限'), findsOneWidget);
+    await tester.drag(find.byType(SnackBar), const Offset(0, 150));
+    await tester.pumpAndSettle();
+    expect(find.text('超过单次可上传的照片大小上限'), findsNothing);
+    await tester.tap(find.byKey(const Key('preview-selection-toggle')));
+    await tester.pump();
+    await tester.tap(done);
+    await tester.pumpAndSettle();
+    expect(submitted, [
+      ['a', 'b'],
+      ['b']
+    ]);
+    expect(route.isActive, isFalse);
   });
 
   testWidgets(

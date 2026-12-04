@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:live_photo_kit/src/api/photo_picker_options.dart';
 import 'package:live_photo_kit/src/media/media_bridge.dart';
+import 'package:live_photo_kit/src/media/photo_preparation.dart';
 import 'package:live_photo_kit/src/ui/ohos_photo_picker.dart';
 
 const uri = 'file://media/Photo/1/test.jpg';
@@ -93,6 +94,62 @@ class _Album {
 }
 
 void main() {
+  testWidgets('Harmony grid edit opens the newest selected photo',
+      (tester) async {
+    final album = _Album();
+    await album.open(tester);
+    await album.emit(tester, 'selectionChanged', {
+      'uris': [uri, other]
+    });
+    final inspected = <String>[];
+    const media = MethodChannel('live_photo_kit/media');
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(media,
+        (call) async {
+      if (call.method == 'inspect') {
+        final id = call.arguments['assetId'] as String;
+        inspected.add(id);
+        return {'assetId': id, 'format': 'movingPhoto', 'status': 'verified'};
+      }
+      return null;
+    });
+    addTearDown(() => tester.binding.defaultBinaryMessenger
+        .setMockMethodCallHandler(media, null));
+    await tester.tap(find.byKey(const Key('album-edit')));
+    await tester.pumpAndSettle();
+    expect(inspected.first, other);
+    expect(find.text('编辑将关闭动态效果'), findsOneWidget);
+    await tester.tap(find.text('取消'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 / 2'), findsOneWidget);
+  });
+
+  testWidgets(
+      'Harmony grid keeps both original selections after a size rejection',
+      (tester) async {
+    final album = _Album();
+    late List<String> confirmed;
+    await album.open(tester, confirm: (items) async {
+      confirmed = items.map((item) => item.id).toList();
+      throw const PhotoUploadSizeExceeded();
+    });
+    await album.emit(tester, 'selectionChanged', {
+      'uris': [uri, other]
+    });
+    final done = find.byKey(const Key('album-complete'));
+    await tester.tap(done);
+    await tester.pumpAndSettle();
+    expect(confirmed, [uri, other]);
+    expect(find.text('超过单次可上传的照片大小上限'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    await album.emit(tester, 'selectionChanged', {
+      'uris': [uri]
+    });
+    await tester.tap(done);
+    await tester.pumpAndSettle();
+    expect(confirmed, [uri]);
+  });
+
   for (final count in [1, 9]) {
     testWidgets(
         'centered upload card tracks native cutout and cancellation, count $count',

@@ -74,9 +74,21 @@ tools for each call.
   "mediaTypes": ["photo", "video"],
   "allowLivePhoto": true,
   "allowEditing": true,
-  "requireCropOnConfirm": false
+  "requireCropOnConfirm": false,
+  "maxUploadSizeMB": 50,
+  "defaultCropRatio": "4:3"
 }
 ```
+
+Optional H5 settings for a single visit:
+
+| Option | Values and behavior |
+| --- | --- |
+| `maxUploadSizeMB` | Positive finite JSON number, including fractions. One MB is 1,048,576 bytes. The limit applies to the sum of the final delivery files, including both parts of each retained live photo. Equality is allowed. Omit for unlimited upload size. An oversized selection stays open for revision before requesting ESS credentials. |
+| `defaultCropRatio` | One of `original`, `1:1`, `4:3`, `3:4`, `16:9`. Opens the editor at this ratio for a new edit. Omit to retain the normal editor entry. After selecting a ratio, drag inside to move the crop, or drag any edge or corner to resize proportionally. |
+| `allowDoodle`, `allowText` | Independent JSON booleans, both default to `false`. Enable the drawing or text button for this visit. Editing must be enabled for the buttons to appear. |
+
+Flutter callers can enable the same tools with `PhotoPickerOptions(allowDoodle: true, allowText: true)`. Use `PhotoCropRatio` for `PhotoPickerOptions.defaultCropRatio`.
 
 For H5, `allowLivePhoto` defaults to `false`. A selected live photo then
 uploads one image and returns `kind: "still"`. Set it to `true` to allow a

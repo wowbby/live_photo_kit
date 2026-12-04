@@ -164,40 +164,52 @@ void main() {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null);
   });
-  testWidgets(
-      'readonly revisit and live badge can replay without changing delivery',
-      (tester) async {
-    final bridge = Bridge();
-    Widget screen(String key) => MaterialApp(
-            home: PhotoPreviewScreen(
-                key: ValueKey(key),
-                bridge: bridge,
-                assets: const [
-              SelectedAsset(id: 'a', name: 'a'),
-              SelectedAsset(id: 'b', name: 'b')
-            ]));
-    await tester.pumpWidget(screen('first'));
-    await tester.pumpAndSettle();
-    expect(bridge.starts['a'], 1);
-    bridge.done!(true);
-    await tester.pumpAndSettle();
-    await tester.drag(
-        find.byKey(const Key('photo-preview-pages')), const Offset(-700, 0));
-    await tester.pumpAndSettle();
-    expect(bridge.starts['b'], 1);
-    bridge.done!(true);
-    await tester.pumpAndSettle();
-    await tester.drag(
-        find.byKey(const Key('photo-preview-pages')), const Offset(700, 0));
-    await tester.pumpAndSettle();
-    expect(bridge.starts['a'], 2);
-    bridge.done!(true);
-    await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const Key('preview-motion-replay')));
-    await tester.pumpAndSettle();
-    expect(bridge.starts['a'], 3);
-    await tester.pumpWidget(screen('second'));
-    await tester.pumpAndSettle();
-    expect(bridge.starts['a'], 4);
-  });
+  for (final editable in [false, true]) {
+    testWidgets(
+        'revisiting a dynamic photo plays once per visit (editable: $editable)',
+        (tester) async {
+      final bridge = Bridge();
+      Widget screen(String key) => MaterialApp(
+              home: PhotoPreviewScreen(
+                  key: ValueKey(key),
+                  bridge: bridge,
+                  onEdited: editable ? (_) {} : null,
+                  assets: const [
+                SelectedAsset(id: 'a', name: 'a'),
+                SelectedAsset(id: 'b', name: 'b')
+              ]));
+      await tester.pumpWidget(screen('first'));
+      await tester.pumpAndSettle();
+      expect(bridge.starts['a'], 1);
+      bridge.done!(true);
+      await tester.pumpAndSettle();
+      await tester.drag(
+          find.byKey(const Key('photo-preview-pages')), const Offset(-700, 0));
+      await tester.pumpAndSettle();
+      expect(bridge.starts['b'], 1);
+      bridge.done!(true);
+      await tester.pumpAndSettle();
+      await tester.drag(
+          find.byKey(const Key('photo-preview-pages')), const Offset(700, 0));
+      await tester.pumpAndSettle();
+      expect(bridge.starts['a'], 2);
+      bridge.done!(true);
+      await tester.pumpAndSettle();
+      if (editable) {
+        final toggle = find.byKey(const Key('preview-motion-toggle'));
+        await tester.tap(toggle);
+        await tester.pumpAndSettle();
+        expect(find.text('动态已关闭 · 仅使用静态照片'), findsOneWidget);
+        expect(bridge.starts['a'], 2);
+        await tester.tap(toggle);
+      } else {
+        await tester.tap(find.byKey(const Key('preview-motion-replay')));
+      }
+      await tester.pumpAndSettle();
+      expect(bridge.starts['a'], 3);
+      await tester.pumpWidget(screen('second'));
+      await tester.pumpAndSettle();
+      expect(bridge.starts['a'], 4);
+    });
+  }
 }

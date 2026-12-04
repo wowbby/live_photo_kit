@@ -1,5 +1,7 @@
 import 'dart:ui';
 
+import '../api/photo_crop_ratio.dart';
+
 /// Points are normalized against the entire image after rotation and mirroring.
 class EditStroke {
   EditStroke({
@@ -45,6 +47,7 @@ class PhotoEditRecipe {
   PhotoEditRecipe({
     int quarterTurns = 0,
     this.mirrored = false,
+    this.cropRatio,
     this.crop = const Rect.fromLTWH(0, 0, 1, 1),
     List<EditStroke> strokes = const [],
     List<EditLabel> labels = const [],
@@ -55,6 +58,7 @@ class PhotoEditRecipe {
   final int quarterTurns;
   final bool mirrored;
   final Rect crop;
+  final PhotoCropRatio? cropRatio;
   final List<EditStroke> strokes;
   final List<EditLabel> labels;
 
@@ -69,6 +73,7 @@ class PhotoEditRecipe {
     int? quarterTurns,
     bool? mirrored,
     Rect? crop,
+    PhotoCropRatio? cropRatio,
     List<EditStroke>? strokes,
     List<EditLabel>? labels,
   }) =>
@@ -76,6 +81,7 @@ class PhotoEditRecipe {
         quarterTurns: quarterTurns ?? this.quarterTurns,
         mirrored: mirrored ?? this.mirrored,
         crop: crop ?? this.crop,
+        cropRatio: cropRatio ?? this.cropRatio,
         strokes: strokes ?? this.strokes,
         labels: labels ?? this.labels,
       );
@@ -83,6 +89,7 @@ class PhotoEditRecipe {
   PhotoEditRecipe flipHorizontal() => PhotoEditRecipe(
         quarterTurns: quarterTurns,
         mirrored: !mirrored,
+        cropRatio: cropRatio,
         crop:
             Rect.fromLTRB(1 - crop.right, crop.top, 1 - crop.left, crop.bottom),
         strokes: strokes
@@ -111,6 +118,7 @@ class PhotoEditRecipe {
         // R * M = M * R^-1: preserve visual clockwise rotation after a mirror.
         quarterTurns: quarterTurns + (mirrored ? -1 : 1),
         mirrored: mirrored,
+        cropRatio: cropRatio,
         crop:
             Rect.fromLTRB(1 - crop.bottom, crop.left, 1 - crop.top, crop.right),
         strokes: strokes

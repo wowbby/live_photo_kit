@@ -3,6 +3,7 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:live_photo_kit/src/api/photo_picker_options.dart';
 import 'package:live_photo_kit/src/media/photo_edit.dart';
 
 import 'support/photo_editor_fixture.dart';
@@ -14,6 +15,26 @@ void main() {
     await fixture.create();
   });
   tearDown(() => fixture.dispose());
+  for (final (label, options) in [
+    ('default', const PhotoPickerOptions()),
+    ('drawing only', const PhotoPickerOptions(allowDoodle: true)),
+    ('text only', const PhotoPickerOptions(allowText: true)),
+  ]) {
+    testWidgets('editor toolbar respects $label annotation policy',
+        (tester) async {
+      await fixture.open(tester,
+          size: const Size(390, 760),
+          insets: EdgeInsets.zero,
+          textScale: 1,
+          options: options);
+      expect(
+          control('draw'), options.allowDoodle ? findsOneWidget : findsNothing);
+      expect(
+          control('text'), options.allowText ? findsOneWidget : findsNothing);
+      expect(control('crop').hitTestable(), findsOneWidget);
+    });
+  }
+
   for (final (name, size, insets, textScale) in [
     (
       'compact portrait',
@@ -32,7 +53,11 @@ void main() {
         '$name respects safe areas and keeps tools reachable at large text',
         (tester) async {
       await fixture.open(tester,
-          size: size, insets: insets, textScale: textScale);
+          size: size,
+          insets: insets,
+          textScale: textScale,
+          options:
+              const PhotoPickerOptions(allowDoodle: true, allowText: true));
       final safe = insets.deflateRect(Offset.zero & size);
       final cancel = tester.getRect(control('cancel'));
       final apply = tester.getRect(control('apply'));

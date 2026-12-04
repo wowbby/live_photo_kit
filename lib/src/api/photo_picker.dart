@@ -122,9 +122,15 @@ class PhotoPicker {
   static Future<PhotoPickerResult> review(BuildContext context,
           {required List<PhotoItem> items,
           int initialIndex = 0,
+          bool allowDoodle = false,
+          bool allowText = false,
           String confirmText = '完成'}) =>
       _reviewPhotos(context,
-          items: items, initialIndex: initialIndex, confirmText: confirmText);
+          items: items,
+          initialIndex: initialIndex,
+          confirmText: confirmText,
+          allowDoodle: allowDoodle,
+          allowText: allowText);
 
   /// Low-level system capture without app preview. Use captureAndReview for
   /// the camera → editable preview → cancel/confirm flow. Cancellation is explicit.
@@ -145,6 +151,8 @@ class PhotoPicker {
           {bool saveToAlbum = false,
           String confirmText = '完成',
           bool allowEditing = true,
+          bool allowDoodle = false,
+          bool allowText = false,
           Future<void> Function(List<PhotoItem>)? validateSelection,
           PhotoMediaMode captureMode = PhotoMediaMode.photoOnly,
           Duration maxRecordingDuration = const Duration(minutes: 1)}) =>
@@ -155,6 +163,8 @@ class PhotoPicker {
           options: PhotoPickerOptions(
               maxCount: 1,
               allowEditing: allowEditing,
+              allowDoodle: allowDoodle,
+              allowText: allowText,
               captureMode: captureMode,
               maxRecordingDuration: maxRecordingDuration,
               confirmText: confirmText,
@@ -386,7 +396,8 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
           await candidate._lifetime!.releaseQuietly();
         }
         if (uploadSelection != null) bridge.preparation.checkCancelled();
-        if (error is PhotoPreparationCancelled) rethrow;
+        if (error is PhotoPreparationCancelled ||
+            error is PhotoUploadSizeExceeded) rethrow;
         throw _kitError(error, fallback: PhotoKitErrorCode.preparationFailed);
       }
     }

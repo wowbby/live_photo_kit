@@ -7,6 +7,17 @@ import 'package:flutter/services.dart';
 
 import '../media/photo_preparation.dart';
 
+/// Returns an inline fallback for hosts without a ScaffoldMessenger.
+String? showPhotoUploadSizeToast(
+    BuildContext context, PhotoUploadSizeExceeded error) {
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  if (messenger == null) return error.toString();
+  messenger.removeCurrentSnackBar();
+  messenger.showSnackBar(SnackBar(
+      content: Text(error.toString()), duration: const Duration(seconds: 2)));
+  return null;
+}
+
 /// The picker owns its surfaces. Never change the host application's theme.
 abstract final class MediaStyle {
   static const canvas = Color(0xff111516);

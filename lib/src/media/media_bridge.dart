@@ -90,6 +90,18 @@ class MediaBridge {
   final _inspections = <(String, bool), MediaAsset>{};
   bool? inspectedVideoType(String id) =>
       _inspections[(id, options.allowLivePhoto)]?.isVideo;
+  Future<bool> hasAlbumMotionBadge(String id) async {
+    try {
+      return await _channel
+              .invokeMethod<bool>('hasMotionBadge', {'assetId': id}) ??
+          false;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
+
   final _motionPhotoIds = ValueNotifier<Set<String>>({});
   ValueListenable<Set<String>> get motionPhotoIds => _motionPhotoIds;
 
