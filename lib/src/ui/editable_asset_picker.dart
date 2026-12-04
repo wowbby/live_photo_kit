@@ -45,7 +45,7 @@ class EditableAssetPickerDelegate
               : null,
           pathNameBuilder: (album) => album.isAll ? '最近项目' : album.name,
           textDelegate: const _CompletionTextDelegate(),
-          enableLivePhoto: true,
+          enableLivePhoto: bridge.options.allowLivePhoto,
         ) {
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
@@ -651,7 +651,9 @@ class EditableAssetPickerDelegate
         if (!selected.displaysStatic) {
           final thumbnail =
               super.imageAndVideoItemBuilder(context, index, asset);
-          if (bridge.platform != 'android' || asset.isLivePhoto) {
+          if (!bridge.options.allowLivePhoto ||
+              bridge.platform != 'android' ||
+              asset.isLivePhoto) {
             return thumbnail;
           }
           return ValueListenableBuilder<Set<String>>(

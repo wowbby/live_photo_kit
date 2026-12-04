@@ -15,6 +15,7 @@ class PhotoPickerOptions {
       {this.maxCount = 9,
       this.confirmText = '完成',
       this.allowEditing = true,
+      this.allowLivePhoto = true,
       this.enableCamera = false,
       this.albumMode = PhotoMediaMode.photoOnly,
       this.captureMode = PhotoMediaMode.photoOnly,
@@ -43,6 +44,9 @@ class PhotoPickerOptions {
 
   /// Offer editing controls in the picker and capture preview.
   final bool allowEditing;
+
+  /// Deliver album Live Photos as a single still when disabled; videos stay videos.
+  final bool allowLivePhoto;
 
   /// The album and camera may offer different media types.
   final PhotoMediaMode albumMode, captureMode;

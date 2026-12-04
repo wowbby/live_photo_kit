@@ -213,7 +213,9 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
       if (typeof requestId === 'string') {
         this.options.gridPinchMode = { defaultGridLevel: photoAccessHelper.GridLevel.SPACIOUS };
       }
-      this.options.globalMovingPhotoState = photoAccessHelper.MovingPhotoBadgeStateType.MOVING_PHOTO_ENABLED;
+      this.options.globalMovingPhotoState = parameters.get('allowLivePhoto') === false
+        ? photoAccessHelper.MovingPhotoBadgeStateType.MOVING_PHOTO_DISABLED
+        : photoAccessHelper.MovingPhotoBadgeStateType.MOVING_PHOTO_ENABLED;
     }
     // A system PhotoPickerComponent cannot render into a Flutter texture.
     // Index owns its ordinary ArkUI composition layer; this platform view is

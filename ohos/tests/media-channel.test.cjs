@@ -97,7 +97,7 @@ function setup() {
   const {MediaChannel}=load('MediaChannel'), {PreviewSession}=load('PreviewSession');
   const channels=[];const newChannel=()=>{const channel=new MediaChannel({cacheDir,filesDir:root},{});channels.push(channel);return channel;};
   const channel=newChannel();
-  const inspect=async(n,refresh=false)=>{channel.authorizePickedUri(uri(n));return channel.inspect(uri(n),refresh);};
+  const inspect=async(n,refresh=false,allowLive=true)=>{channel.authorizePickedUri(uri(n));return channel.inspect(uri(n),refresh,allowLive);};
   const folderCount=()=>fs.existsSync(`${cacheDir}/live_photo_originals`)?fs.readdirSync(`${cacheDir}/live_photo_originals`).length:0;
   const inlineFactory=new (load('InlineMotionView').InlineMotionFactory)(()=>({cacheDir,filesDir:root}),{},()=>channel);
   return {channel,newChannel,fileApi,set beforeOpen(v){beforeOpen=v;},set afterRead(v){afterRead=v;},freezeTime:()=>{fixedNow=12345;},inlineFactory,finishPlayerRelease:()=>finishPlayerRelease(),inspect,PreviewSession,root,cacheDir,names,moving,videos,timers,folderCount,set detachedCallbacks(v){detachedCallbacks=v;},get callbackError(){return callbackError;},get reads(){return reads;},set videoMime(v){videoMime=v;},set imageMime(v){imageMime=v;},set queryFailure(v){queryFailure=v;},set heldWrite(v){heldWrite=v;},set heldImageWrite(v){heldImageWrite=v;},cleanup(){for(const c of channels)c.dispose();fs.rmSync(root,{recursive:true,force:true});}};
@@ -112,6 +112,20 @@ test('moving image and video preparation overlap and publish only after both val
   finish[0]();await new Promise(r=>setImmediate(r));assert.equal(delivered,false);
   finish[1]();const answer=await pending;assert.equal(answer.get('canPreview'),true);assert.equal(answer.get('exportReady'),true);
   assert.deepEqual(Array.from(answer.get('resources'),r=>r.get('role')),['originalPhoto','pairedVideo']);
+});
+test('still-only moving photo requests only the image and isolates both cached renditions', async s => {
+  s.moving.add(uri(1));
+  assert.equal((await s.inspect(1)).get('format'), 'movingPhoto');
+  let videoReads = 0;
+  s.heldWrite = () => { videoReads++; return Promise.reject(new Error('paired video unavailable')); };
+  const cover = await s.inspect(1, false, false);
+  assert.equal(videoReads, 0);
+  assert.equal(cover.get('format'), 'still');
+  assert.equal(cover.get('exportReady'), true);
+  assert.equal(cover.has('videoPath'), false);
+  assert.deepEqual(Array.from(cover.get('resources'), r => r.get('role')), ['originalPhoto']);
+  s.heldWrite = undefined;
+  assert.equal((await s.inspect(1)).get('format'), 'movingPhoto');
 });
 test('parallel permission failure waits for the sibling before cleaning and revokes URI',async s=>{
   s.moving.add(uri(1));let finishVideo,target;

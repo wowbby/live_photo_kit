@@ -525,6 +525,13 @@ PhotoPickerResult createPhotoPickerResult(
   final items = photos.map((photo) {
     final media = photo.media;
     final selected = photo.selected;
+    if (!bridge.options.allowLivePhoto &&
+        media.isMotion &&
+        selected.displayedCopy == null) {
+      throw PhotoKitException(
+          PhotoKitErrorCode.incompleteResource, '缺少独立的静态主图。',
+          assetId: selected.id);
+    }
     final available = media.status != 'unavailable';
     final originals = available
         ? media.resources.where((r) => r.isOriginal).map(_fromResource).toList()

@@ -15,6 +15,8 @@ public final class MotionPhotoParserTest {
         standalone(jpeg(xmp("C:MicroVideo='1' C:MicroVideoOffset='"+movie.length+"'", ""),movie), "legacy");
         standalone(heif("heic",modern(movie.length,8,"").replace("image/jpeg","image/heic"),movie), "HEIC");
         standalone(heif("avif",modern(movie.length,8,"").replace("image/jpeg","image/avif"),movie), "AVIF");
+        standalone(jpeg(xmp("C:MotionPhoto='0' C:MicroVideo='1' C:MicroVideoOffset='"+movie.length+"'", ""),movie),
+                "disabled Motion Photo with retained MP4");
         check("ordinary JPEG", jpeg("", new byte[0]), "still");
         String gainMap = "<rdf:Description xmlns:rdf='http://www.w3.org/1999/02/22-rdf-syntax-ns#' "
                 + "xmlns:apdi='http://ns.apple.com/pixeldatainfo/1.0/' "
@@ -24,6 +26,10 @@ public final class MotionPhotoParserTest {
         byte[] auxiliary=jpeg(gainMap,new byte[0]);
         byte[] hdr=jpeg("",concat(new byte[]{(byte)0xff,(byte)0xd8},frame,
                 java.util.Arrays.copyOfRange(auxiliary,2,auxiliary.length)));
+        byte[] gainMapJpeg = concat(new byte[]{(byte)0xff,(byte)0xd8},frame,
+                java.util.Arrays.copyOfRange(auxiliary,2,auxiliary.length));
+        byte[] disabledHdr = jpeg(xmp("C:MotionPhoto='0'", ""), gainMapJpeg);
+        checkDisabledHdr(disabledHdr, movie);
         check("static JPEG with auxiliary HDR gain map", hdr, "still");
         check("gain map does not authorize other trailing bytes", concat(hdr, movie), "unsupported");
         check("non-gain-map secondary JPEG remains unclassified", jpeg("", jpeg("", new byte[0])), "unsupported");
@@ -170,6 +176,20 @@ public final class MotionPhotoParserTest {
         out.writeShort(0xffd8);
         if (!xml.isEmpty()) {byte[] payload=("http://ns.adobe.com/xap/1.0/\0"+xml).getBytes(StandardCharsets.UTF_8);out.writeShort(0xffe1);out.writeShort(payload.length+2);out.write(payload);}
         out.writeShort(0xffda);out.writeShort(2);out.write(new byte[]{1,2,(byte)255,0,3,(byte)255,(byte)217});out.write(tail);return bytes.toByteArray();
+    }
+    private static void checkDisabledHdr(byte[] hdr, byte[] movie) throws Exception {
+        File source = File.createTempFile("motion-hdr-", ".jpg"), output = File.createTempFile("hdr-still-", ".jpg");
+        try {
+            Files.write(source.toPath(),hdr);
+            MotionPhotoParser.Result parsed = MotionPhotoParser.inspect(source);
+            if (!"still".equals(parsed.status) || parsed.disabledMotionTail)
+                throw new AssertionError("HDR-only MotionPhoto=0 must retain gain map");
+            Files.write(source.toPath(),concat(hdr,movie));
+            MotionPhotoParser.extractStill(source,output,MotionPhotoParser.inspect(source));
+            if (!java.util.Arrays.equals(hdr,Files.readAllBytes(output.toPath())))
+                throw new AssertionError("MotionPhoto=0 must retain complete HDR image and omit trailing movie");
+            count+=2;
+        } finally {source.delete();output.delete();}
     }
     private static void standalone(byte[] bytes,String label)throws Exception {
         File source=File.createTempFile("motion-source-",".bin"), output=File.createTempFile("motion-image-",".bin");

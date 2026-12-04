@@ -39,8 +39,13 @@ class _CurrentAlbum extends MediaBridge {
 
 void main() {
   const channel = MethodChannel('live_photo_kit/media');
-  for (final incomplete in [false, true]) {
-    testWidgets('current iOS mixed album, incomplete pair: $incomplete',
+  for (final (allowLivePhoto, incomplete) in [
+    (true, false),
+    (true, true),
+    (false, true)
+  ]) {
+    testWidgets(
+        'current iOS mixed album, allowLivePhoto: $allowLivePhoto, incomplete pair: $incomplete',
         (tester) async {
       late BuildContext context;
       await tester.pumpWidget(MaterialApp(home: Builder(builder: (value) {
@@ -60,6 +65,9 @@ void main() {
           return id == 'video' ? '2' : '1';
         }
         expect(call.method, 'exportCurrentAlbumMedia');
+        expect(args['allowLivePhoto'] ?? true, allowLivePhoto);
+        final format =
+            id == 'livePhoto' && args['allowLivePhoto'] == false ? 'still' : id;
         final version = exports.update(id, (v) => v + 1, ifAbsent: () => 1);
         final dir = await Directory(args['destinationDirectory']! as String)
             .resolveSymbolicLinks();
@@ -79,7 +87,8 @@ void main() {
         final image = await part('current.jpg', 'image/jpeg',
             id == 'video' ? 'videoCover' : 'originalPhoto',
             original: id != 'video');
-        final hasVideo = id != 'still' && !(incomplete && id == 'livePhoto');
+        final hasVideo =
+            format != 'still' && !(incomplete && id == 'livePhoto');
         final movie = hasVideo
             ? await part('current.mov', 'video/quicktime',
                 id == 'video' ? 'video' : 'pairedVideo')
@@ -87,9 +96,9 @@ void main() {
         return {
           'assetId': id,
           'platform': 'ios',
-          'format': id,
-          'status': id == 'still' ? 'still' : 'verified',
-          'canPreview': id != 'still',
+          'format': format,
+          'status': format == 'still' ? 'still' : 'verified',
+          'canPreview': format != 'still',
           'exportReady': true,
           'stillPath': image['path'],
           'videoPath': movie?['path'],
@@ -106,19 +115,23 @@ void main() {
         try {
           final pending = openPhotoPicker(context,
               bridge: _CurrentAlbum(root),
-              options: const PhotoPickerOptions(
+              options: PhotoPickerOptions(
+                  allowLivePhoto: allowLivePhoto,
                   albumMode: PhotoMediaMode.photoAndVideo,
                   currentIOSAlbumMedia: true));
-          if (incomplete) {
+          if (incomplete && allowLivePhoto) {
             await expectLater(pending, throwsA(isA<PhotoKitException>()));
             return;
           }
           final result = await pending;
           expect(exports, {'still': 2, 'livePhoto': 1, 'video': 2});
-          expect(result.items.map((item) => item.kind),
-              [PhotoKind.still, PhotoKind.live, PhotoKind.video]);
+          expect(result.items.map((item) => item.kind), [
+            PhotoKind.still,
+            allowLivePhoto ? PhotoKind.live : PhotoKind.still,
+            PhotoKind.video
+          ]);
           expect(result.items[1].deliveryFiles.map((f) => f.role),
-              [PhotoFileRole.image, PhotoFileRole.video]);
+              [PhotoFileRole.image, if (allowLivePhoto) PhotoFileRole.video]);
           final upload =
               result.items.expand((item) => item.deliveryFiles).toList();
           expect(
@@ -126,7 +139,7 @@ void main() {
               [
                 [2],
                 [1],
-                [1],
+                if (allowLivePhoto) [1],
                 [2]
               ]);
           await result.dispose();

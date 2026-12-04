@@ -52,7 +52,8 @@ class _RecordingTransport extends EssPreviewTransport {
 // Exercise the real H5 handler, confirmation and retained files while the
 // platform picker is controlled by the test.
 class _OpenAlbum extends MediaBridge {
-  _OpenAlbum(this.root, this.assets, this.visit);
+  _OpenAlbum(this.root, this.assets, this.visit, {this.stillRendition});
+  final MediaAsset? stillRendition;
   final Directory root;
   final List<PreparedPhoto> assets;
   final Future<bool> Function(
@@ -62,8 +63,15 @@ class _OpenAlbum extends MediaBridge {
   @override
   Future<Directory> exportDirectory() async => root;
   @override
-  Future<MediaAsset> inspectForSubmission(String id) async =>
-      assets.firstWhere((photo) => photo.selected.id == id).media;
+  Future<MediaAsset> inspectForSubmission(String id) async {
+    final media = assets.firstWhere((photo) => photo.selected.id == id).media;
+    // A platform can export a separate primary still when motion is disabled.
+    if (!options.allowLivePhoto && media.isMotion && stillRendition != null) {
+      return stillRendition!;
+    }
+    return media;
+  }
+
   @override
   Future<T> withRetainedResources<T>(
           MediaAsset asset, Future<T> Function() use) =>
@@ -262,7 +270,7 @@ void main() {
   PhotoPickerResult selection(List<PreparedPhoto> media) =>
       createPhotoPickerResult(media, MediaBridge());
 
-  testWidgets('invalid H5 editing options never open the album or prefetch',
+  testWidgets('invalid H5 media flags never open the album or request tickets',
       (tester) async {
     await tester.pumpWidget(const SizedBox());
     final context = tester.element(find.byType(SizedBox));
@@ -277,15 +285,14 @@ void main() {
         .setMockMethodCallHandler(channel, null));
     for (final flags in [
       {'allowEditing': false, 'requireCropOnConfirm': true},
-      for (final key in ['allowEditing', 'requireCropOnConfirm'])
+      for (final key in [
+        'allowLivePhoto',
+        'allowEditing',
+        'requireCropOnConfirm'
+      ])
         for (final bad in [null, 'true', 1, 0]) {key: bad},
     ]) {
-      final result = await uploader.handleH5Call(context, {
-        ...flags,
-        'prefetch': [
-          {'mimeType': 'image/jpeg', 'count': 1}
-        ]
-      });
+      final result = await uploader.handleH5Call(context, flags);
       expect(result, {'status': 'error', 'code': 'invalidArgument'},
           reason: '$flags');
     }
@@ -343,7 +350,7 @@ void main() {
               pickerBridge: bridge,
               maxConcurrentUploads: 1,
               getAccessToken: () async => token)
-          .handleH5Call(context, {'maxCount': 2});
+          .handleH5Call(context, {'maxCount': 2, 'allowLivePhoto': true});
       expect(bridge.openings, 1);
       expect(labels, containsAllInOrder(['正在上传…', '正在上传… 1/2', '正在上传… 2/2']));
       expect(result, {
@@ -357,6 +364,67 @@ void main() {
           {'kind': 'still', 'imageUrl': 'https://preview.example/last.jpg'},
         ]
       });
+    });
+  });
+
+  for (final live in <bool?>[null, false, true]) {
+    testWidgets('H5 requests only confirmed resources (allowLivePhoto: $live)',
+        (tester) async {
+      await tester.pumpWidget(const SizedBox());
+      final context = tester.element(find.byType(SizedBox));
+      await tester.runAsync(() async {
+        final bridge = _OpenAlbum(root, [media('pair', PhotoKind.live)],
+            (confirm, progress) async {
+          await Future<void>.delayed(Duration.zero);
+          expect(requests, isEmpty);
+          expect(transport.puts, isEmpty);
+          await confirm();
+          return true;
+        }, stillRendition: media('pair', PhotoKind.still).media);
+        final result = await EssPreviewUploader.withTransport(
+            transport: transport,
+            pickerBridge: bridge,
+            getAccessToken: () async => token).handleH5Call(context, {
+          if (live != null) 'allowLivePhoto': live,
+          'prefetch': [
+            {'mimeType': 'video/quicktime', 'count': 1},
+          ],
+        });
+        expect(result, {
+          'status': 'success',
+          'items': [
+            {
+              'kind': live == true ? 'live' : 'still',
+              'imageUrl': 'https://preview.example/pair.jpg',
+              if (live == true) 'videoUrl': 'https://preview.example/pair.mov',
+            },
+          ],
+        });
+        final roles = live == true ? ['0', '3'] : ['0'];
+        expect(requests.map((p) => p['mediaType']), unorderedEquals(roles));
+        expect(transport.puts.map((p) => p.$2), unorderedEquals(roles));
+      });
+    });
+  }
+
+  testWidgets(
+      'a platform returning a live pair for a still-only H5 call cannot start uploads',
+      (tester) async {
+    await tester.pumpWidget(const SizedBox());
+    final context = tester.element(find.byType(SizedBox));
+    await tester.runAsync(() async {
+      final bridge = _OpenAlbum(root, [media('unexpected', PhotoKind.live)],
+          (confirm, _) async {
+        await expectLater(confirm(), throwsA(isA<PhotoKitException>()));
+        return false;
+      });
+      final result = await EssPreviewUploader.withTransport(
+          transport: transport,
+          pickerBridge: bridge,
+          getAccessToken: () async => token).handleH5Call(context, {});
+      expect(result['status'], 'cancelled');
+      expect(requests, isEmpty);
+      expect(transport.puts, isEmpty);
     });
   });
 
@@ -547,40 +615,6 @@ void main() {
     expect(picked.isDisposed, isTrue);
   });
 
-  test('speculative signing stays capped at three for a larger upload pool',
-      () async {
-    final saturated = Completer<void>();
-    final unblock = Completer<void>();
-    final pick = Completer<PhotoPickerResult>();
-    var signatures = 0;
-    final configured = EssPreviewUploader(
-        getAccessToken: () async => token,
-        maxConcurrentUploads: 9,
-        requestUploadUrl: (parameters) async {
-          signatures++;
-          if (signatures == 3) saturated.complete();
-          await unblock.future;
-          return {
-            'data': {
-              'url': 'https://upload.example/prepared',
-              'callback': 'test'
-            }
-          };
-        });
-    final result = configured.chooseMediaAndUploadToEss(
-        pick: () => pick.future,
-        prefetch: const [EssPreviewHint(mimeType: 'image/jpeg', count: 9)]);
-    try {
-      await saturated.future.timeout(const Duration(seconds: 2));
-      expect(signatures, 3);
-      pick.complete(PhotoPickerResult.cancelled());
-      expect((await result)['status'], 'cancelled');
-    } finally {
-      unblock.complete();
-    }
-    expect(signatures, 3);
-  });
-
   testWidgets(
       'unresponsive login completes the call and releases the selection',
       (tester) async {
@@ -612,121 +646,26 @@ void main() {
     expect(transport.puts, isEmpty);
   });
 
-  test('format hints can reserve before confirmation; cancelling never PUTs',
+  test('the confirmed file uses the current login and its actual format',
       () async {
     final choice = Completer<PhotoPickerResult>();
-    final result = uploader.chooseMediaAndUploadToEss(
-        pick: () => choice.future,
-        maxCount: 1,
-        prefetch: const [EssPreviewHint(mimeType: 'image/jpeg', count: 1)]);
-    await firstRequest.future.timeout(const Duration(seconds: 2));
+    final result =
+        uploader.chooseMediaAndUploadToEss(pick: () => choice.future);
+    await Future<void>.delayed(Duration.zero);
+    expect(requests, isEmpty);
+    token = 'new-login';
+    choice.complete(selection([media('edited', PhotoKind.live, edit: true)]));
+    expect((await result)['items'], [
+      {'kind': 'still', 'imageUrl': 'https://preview.example/edited-edit.png'}
+    ]);
     expect(requests.single, {
       'accessToken': token,
       'appType': '617',
       'mediaType': '0',
-      'nameExtension': 'jpg',
+      'nameExtension': 'png',
       'uploadMethod': '0'
     });
-    expect(transport.puts, isEmpty);
-    choice.complete(const PhotoPickerResult.cancelled());
-    expect((await result)['status'], 'cancelled');
-    expect(transport.puts, isEmpty);
-  });
-
-  test('two JPEG hints reserve two tickets; unused tickets stay in their call',
-      () async {
-    final firstChoice = Completer<PhotoPickerResult>();
-    final firstCall = uploader.chooseMediaAndUploadToEss(
-        pick: () => firstChoice.future,
-        maxCount: 2,
-        prefetch: const [EssPreviewHint(mimeType: 'image/jpeg', count: 2)]);
-    await firstRequest.future.timeout(const Duration(seconds: 2));
-    expect(requests, hasLength(2));
-    firstChoice.complete(selection([media('first', PhotoKind.still)]));
-    expect((await firstCall)['status'], 'success');
-    expect(transport.puts, hasLength(1));
-    expect(requests, hasLength(2));
-
-    // A second H5 call must acquire its own credential.
-    final secondCall = await uploader.chooseMediaAndUploadToEss(
-        pick: () async => selection([media('second', PhotoKind.still)]));
-    expect(secondCall['status'], 'success');
-    expect(requests, hasLength(3));
-    expect(transport.puts, hasLength(2));
-  });
-
-  test('a login change while picking forces new credentials on confirmation',
-      () async {
-    final choice = Completer<PhotoPickerResult>();
-    final result = uploader.chooseMediaAndUploadToEss(
-        pick: () => choice.future,
-        prefetch: const [EssPreviewHint(mimeType: 'image/jpeg', count: 1)]);
-    await firstRequest.future.timeout(const Duration(seconds: 2));
-    token = 'new-login';
-    choice.complete(selection([media('a', PhotoKind.still)]));
-    expect((await result)['status'], 'success');
-    expect(requests.map((r) => r['accessToken']),
-        ['test-user-token', 'new-login']);
-    expect(transport.puts, hasLength(1));
-  });
-
-  test('hints above the allowed selection count are rejected before picking',
-      () async {
-    var openedPicker = false;
-    final result = await uploader.chooseMediaAndUploadToEss(
-        maxCount: 2,
-        pick: () async {
-          openedPicker = true;
-          return const PhotoPickerResult.cancelled();
-        },
-        prefetch: const [
-          EssPreviewHint(mimeType: 'image/jpeg', count: 2),
-          EssPreviewHint(mimeType: 'image/png', count: 1),
-        ]);
-    expect(result['status'], 'error');
-    expect(result['code'], 'invalidArgument');
-    expect(openedPicker, isFalse);
-    expect(requests, isEmpty);
-  });
-
-  test('reuses an exact ticket and pairs a live image and MOV in one H5 item',
-      () async {
-    final choice = Completer<PhotoPickerResult>();
-    final result = uploader.chooseMediaAndUploadToEss(
-        pick: () => choice.future,
-        prefetch: const [EssPreviewHint(mimeType: 'image/jpeg', count: 1)]);
-    await firstRequest.future.timeout(const Duration(seconds: 2));
-    final picked = selection([media('a', PhotoKind.live)]);
-    choice.complete(picked);
-    expect(await result, {
-      'status': 'success',
-      'items': [
-        {
-          'kind': 'live',
-          'imageUrl': 'https://preview.example/a.jpg',
-          'videoUrl': 'https://preview.example/a.mov'
-        }
-      ]
-    });
-    expect(picked.isDisposed, isTrue);
-    expect(requests.map((r) => r['nameExtension']), ['jpg', 'mov']);
-    expect(transport.puts,
-        unorderedEquals([('a.jpg', '0', 'jpg'), ('a.mov', '3', 'mov')]));
-  });
-
-  test('edited live image uses PNG despite a speculative JPEG credential',
-      () async {
-    final choice = Completer<PhotoPickerResult>();
-    final result = uploader.chooseMediaAndUploadToEss(
-        pick: () => choice.future,
-        prefetch: const [EssPreviewHint(mimeType: 'image/jpeg', count: 1)]);
-    await firstRequest.future.timeout(const Duration(seconds: 2));
-    choice.complete(selection([media('a', PhotoKind.live, edit: true)]));
-    expect((await result)['items'], [
-      {'kind': 'still', 'imageUrl': 'https://preview.example/a-edit.png'}
-    ]);
-    expect(requests.map((r) => r['nameExtension']), ['jpg', 'png']);
-    expect(transport.puts, [('a-edit.png', '0', 'png')]);
+    expect(transport.puts, [('edited-edit.png', '0', 'png')]);
   });
 
   test('mixed selection retains picker order and omits standalone video cover',
@@ -785,25 +724,6 @@ void main() {
     expect(requests.last, requests.first);
     expect(transport.puts, [('single.jpg', '0', 'jpg')]);
     expect(picked.isDisposed, isTrue);
-  });
-
-  test('a failed prefetch leaves the confirmed file its own retry', () async {
-    final pick = Completer<PhotoPickerResult>();
-    beforeSigning = (_) async {
-      if (requests.length < 3) {
-        throw TimeoutException('test credential timeout');
-      }
-    };
-    final pending = uploader.chooseMediaAndUploadToEss(
-        pick: () => pick.future,
-        prefetch: const [EssPreviewHint(mimeType: 'image/jpeg', count: 1)]);
-    await firstRequest.future;
-    pick.complete(selection([media('speculative', PhotoKind.still)]));
-    expect((await pending)['status'], 'success');
-    expect(requests, hasLength(3));
-    expect(
-        requests.every((params) => params['nameExtension'] == 'jpg'), isTrue);
-    expect(transport.puts, [('speculative.jpg', '0', 'jpg')]);
   });
 
   test('reconnects the live video with its ticket after its image succeeded',

@@ -109,12 +109,11 @@ class EssPreviewTransport {
     required String mediaType,
     required String nameExtension,
     required String accessToken,
-    EssPreviewTicket? preparedTicket,
     EssUploadAttempt? attempt,
     void Function(int sent, int total)? onProgress,
   }) async {
     final active = attempt ?? EssUploadAttempt();
-    var ticket = preparedTicket;
+    EssPreviewTicket? ticket;
     var retried = false;
     while (true) {
       try {

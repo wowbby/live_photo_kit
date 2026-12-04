@@ -94,7 +94,8 @@ class LivePhotoKitPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activity
                         val id = call.argument<String>("assetId")
                         if (id == null || !id.matches(Regex("[0-9]+")) || id.toLongOrNull() == null) {
                             result.error("invalid_asset", "Android assetId 必须是 MediaStore 媒体 ID", null)
-                        } else inspectAsync(id, call.argument<Boolean>("refresh") == true, result)
+                        } else inspectAsync(id, call.argument<Boolean>("refresh") == true,
+                            call.argument<Boolean>("allowLivePhoto") != false, result)
                     }
                     "retainResources" -> {
                         val token = prepared.retainResources(call.argument<String>("assetId"), call.argument<String>("stillPath"), call.argument<String>("videoPath"))
@@ -262,10 +263,10 @@ class LivePhotoKitPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activity
 
     private class MissingOriginalPermission : SecurityException()
 
-    private fun inspectAsync(id: String, refresh: Boolean, result: MethodChannel.Result) {
+    private fun inspectAsync(id: String, refresh: Boolean, allowLivePhoto: Boolean, result: MethodChannel.Result) {
         worker.execute {
             try {
-                val response = inspect(id, refresh)
+                val response = inspect(id, refresh, allowLivePhoto)
                 runOnUiThread { result.success(response) }
             } catch (e: SecurityException) {
                 if (e !is MissingOriginalPermission) prepared.invalidate(id)
@@ -282,7 +283,7 @@ class LivePhotoKitPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activity
         }
     }
 
-    private fun inspect(id: String, refresh: Boolean): Map<String, *> {
+    private fun inspect(id: String, refresh: Boolean, allowLivePhoto: Boolean): Map<String, *> {
         val row = ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), id.toLong())
         var name = "image-$id.jpg"
         var mime = "image/jpeg"
@@ -307,7 +308,9 @@ class LivePhotoKitPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activity
         }
         val collection = if (standalone) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI
         val uri = ContentUris.withAppendedId(collection, id.toLong())
-        val key = ResourceCache.albumVersion(id, size, modified, generation)
+        val key = ResourceCache.albumVersion(id, size, modified, generation)?.let {
+            if (allowLivePhoto || standalone) it else "$it:still"
+        }
         prepared.get(id, key, refresh)?.let { return it }
         if (standalone && size >= ResourceCache.PROCESS_MAX_BYTES) throw ResourceCache.CapacityException()
         val root = prepared.createDirectory()
@@ -351,7 +354,16 @@ class LivePhotoKitPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activity
             var still = original
             var video: File? = null
             var canPreview = false
-            if (status == "candidate") {
+            if (!allowLivePhoto && (status == "candidate" || parsed.disabledMotionTail)) {
+                // A Motion Photo container includes the movie. Deliver only the
+                // primary JPEG/HEIF extent with its motion flags cleared.
+                still = File(root, "image.$suffix")
+                MotionPhotoParser.extractStill(original, still, parsed)
+                check(canDecodeImage(still)) { "独立主图无法解码" }
+                resources.add(resource(still, still.name, "deliveryImage", mime, false))
+                format = "still"
+                status = "still"
+            } else if (status == "candidate") {
                 if (!canDecodeImage(original)) {
                     status = "incomplete"
                     warnings.add("主图片不能解码，不能确认完整实况资源")
@@ -395,14 +407,14 @@ class LivePhotoKitPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activity
                 if (canDecodeImage(original)) { status = "still"; format = "still" }
             }
             if (status == "still") {
-                if (!canDecodeImage(original)) {
+                if (!canDecodeImage(still)) {
                     status = "incomplete"
                     warnings.add("静态图片无法解码，不能确认原始资源完整性")
                 }
             }
             if (status == "unsupported") format = "unsupported"
             if (parsed.status != "candidate" && (status == "incomplete" || status == "unsupported")) warnings.add(parsed.reason)
-            resources.add(0, resource(original, safeName(name, "original.$suffix"), if (status == "still") "stillImage" else "originalContainer", mime, true))
+            resources.add(0, resource(original, safeName(name, "original.$suffix"), if (status == "still" && still == original) "stillImage" else "originalContainer", mime, true))
             val response = linkedMapOf<String, Any?>("assetId" to id, "platform" to "android", "format" to format, "status" to status,
                 "displayName" to name, "stillPath" to still.path, "videoPath" to video?.path, "resources" to resources,
                 "metadata" to metadata, "warnings" to warnings.filter { it.isNotBlank() }, "canPreview" to canPreview,

@@ -16,6 +16,8 @@ public final class MotionPhotoParser {
     public static final class Result {
         public String status="still", reason="", source="", videoMime="video/mp4";
         public long videoOffset, videoLength, imageLength, presentationTimestampUs=-1;
+        // Some editors clear MotionPhoto but leave the movie in the container.
+        public boolean disabledMotionTail;
         private List<long[]> xmpExtents = new ArrayList<>();
         Result state(String state,String message) { status=state;reason=message;return this; }
     }
@@ -36,9 +38,15 @@ public final class MotionPhotoParser {
             if(primary.extended) return result.state("unsupported","Extended XMP 暂未实现，不能确认资源完整性");
             if(primary.multiplePackets) return result.state("unsupported","多个 XMP 数据包尚未支持");
             Document metadata=primary.packet==null?null:parseXml(primary.packet);
-            if(imageEnd<file.length() && (metadata==null || (property(metadata,CAMERA,"MotionPhoto").isEmpty()
-                    && property(metadata,CAMERA,"MicroVideo").isEmpty())) && isAuxiliaryGainMap(in,file.length())) {
-                return result;
+            if (imageEnd < file.length()) {
+                String modern = metadata == null ? "" : property(metadata,CAMERA,"MotionPhoto");
+                boolean disabled = !modern.isEmpty() && !modern.equals("1");
+                boolean unmarked = modern.isEmpty() && (metadata == null || property(metadata,CAMERA,"MicroVideo").isEmpty());
+                if (disabled || unmarked) {
+                    long gainMapEnd = auxiliaryGainMapEnd(in,file.length());
+                    if (gainMapEnd == file.length()) return result;
+                    if (disabled && gainMapEnd > imageEnd) imageEnd = gainMapEnd;
+                }
             }
             if(metadata==null) return imageEnd<file.length()?result.state("unsupported","JPEG 含未解释的附加数据，不能当作普通照片完整导出"):result;
             return parseMetadata(file,result,metadata,imageEnd,"image/jpeg");
@@ -87,23 +95,32 @@ public final class MotionPhotoParser {
         }
         throw new IOException("JPEG 缺少结束标记");
     }
-    private static boolean isAuxiliaryGainMap(Input in,long end) {
+    private static long auxiliaryGainMapEnd(Input in,long end) {
         try {
-            if(in.read()!=255 || in.read()!=216) return false;
+            if(in.read()!=255 || in.read()!=216) return 0;
             JpegMetadata auxiliary=readJpeg(in,end);
-            if(in.position!=end || !auxiliary.hasFrame || !auxiliary.scanned || auxiliary.extended || (auxiliary.packet==null || auxiliary.multiplePackets)) return false;
+            if(!auxiliary.hasFrame || !auxiliary.scanned || auxiliary.extended || (auxiliary.packet==null || auxiliary.multiplePackets)) return 0;
             Document metadata=parseXml(auxiliary.packet);
             String type=property(metadata,"http://ns.apple.com/pixeldatainfo/1.0/","AuxiliaryImageType");
-            return type.equals("urn:com:apple:photo:2020:aux:hdrgainmap")
+            boolean valid = type.equals("urn:com:apple:photo:2020:aux:hdrgainmap")
                     || property(metadata,"http://ns.adobe.com/hdr-gain-map/1.0/","Version").equals("1.0");
+            return valid ? in.position : 0;
         } catch(Exception unrecognizedTrailer) {
-            return false;
+            return 0;
         }
     }
     private static Result parseMetadata(File file,Result result,Document document,long imageEnd,String primaryMime) throws Exception {
             String modern=property(document,CAMERA,"MotionPhoto");
             String legacy=property(document,CAMERA,"MicroVideo");
-            if(!modern.isEmpty() && !modern.equals("1")) return result;
+            if(!modern.isEmpty() && !modern.equals("1")) {
+                if (imageEnd < file.length()) {
+                    result.disabledMotionTail = true;
+                    result.imageLength = imageEnd;
+                    result.videoOffset = imageEnd;
+                    result.videoLength = file.length() - imageEnd;
+                }
+                return result;
+            }
             if(modern.equals("1")) {
                 result.source="google-motion-photo-v1";
                 NodeList directories=document.getElementsByTagNameNS(CONTAINER,"Directory");
@@ -159,7 +176,7 @@ public final class MotionPhotoParser {
     /** Copy image bytes without decoding/re-encoding, including any gainmap.
      * Equal-length XMP edits preserve HEIF extent offsets and disable stale motion flags. */
     public static void extractStill(File source,File output,Result parsed)throws IOException {
-        if(!"candidate".equals(parsed.status)||parsed.imageLength<=0||parsed.imageLength>parsed.videoOffset)
+        if((!"candidate".equals(parsed.status) && !parsed.disabledMotionTail) || parsed.imageLength<=0 || parsed.imageLength>parsed.videoOffset)
             throw new IOException("没有已校验的独立图片范围");
         if(source.getCanonicalFile().equals(output.getCanonicalFile()))throw new IOException("不能覆盖原件");
         try {

@@ -1155,7 +1155,8 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                             children: [
                               PhotoThumbnail(
                                   selected: item, media: snapshot.data),
-                              if ((snapshot.data?.isMotion ??
+                              if (widget.bridge.options.allowLivePhoto &&
+                                  (snapshot.data?.isMotion ??
                                       item.entity?.isLivePhoto ??
                                       false) &&
                                   !item.displaysStatic)

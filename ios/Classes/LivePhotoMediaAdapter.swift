@@ -184,7 +184,7 @@ final class LivePhotoMediaAdapter {
                 result(error("invalid_arguments", "缺少媒体标识或草稿目录。")); return
             }
             withPhotoAccess(result: result) { [self] in
-                currentMedia.read(id: id, directory: folder) { [self] value in
+                currentMedia.read(id: id, directory: folder, allowLivePhoto: args["allowLivePhoto"] as? Bool ?? true) { [self] value in
                     guard !disposed else { return }
                     guard let value = value else {
                         result(error("source_unavailable", "无法读取所选媒体的当前版本，请重新选择。")); return

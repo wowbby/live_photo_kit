@@ -7,6 +7,9 @@ PhotoPickerOptions? parseEssPickerOptions(Map<String, dynamic> arguments,
     WidgetBuilder? uploadIndicatorBuilder}) {
   final maxCount = arguments['maxCount'] ?? 9;
   final types = arguments['mediaTypes'] ?? ['photo', 'video'];
+  final allowLivePhoto = arguments.containsKey('allowLivePhoto')
+      ? arguments['allowLivePhoto']
+      : false;
   final allowEditing =
       arguments.containsKey('allowEditing') ? arguments['allowEditing'] : true;
   final requireCrop = arguments.containsKey('requireCropOnConfirm')
@@ -16,6 +19,7 @@ PhotoPickerOptions? parseEssPickerOptions(Map<String, dynamic> arguments,
       types is! List ||
       types.isEmpty ||
       types.any((type) => type != 'photo' && type != 'video') ||
+      allowLivePhoto is! bool ||
       allowEditing is! bool ||
       requireCrop is! bool ||
       (requireCrop && !allowEditing)) {
@@ -30,6 +34,7 @@ PhotoPickerOptions? parseEssPickerOptions(Map<String, dynamic> arguments,
   return PhotoPickerOptions(
       maxCount: maxCount,
       albumMode: mode,
+      allowLivePhoto: allowLivePhoto,
       allowEditing: allowEditing,
       requireStillCropOnConfirm: requireCrop,
       uploadIndicatorBuilder: uploadIndicatorBuilder,

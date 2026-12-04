@@ -65,49 +65,47 @@ final reply = await uploader.handleH5Call(context, arguments,
 
 `embeddedInHostRoute` defaults to false. On OpenHarmony the host must also
 mount the picker overlay described below. A call can select 1–9 media items.
-Photos include both stills and live photos. H5 can also set the editing
-options for this call and supply per-format estimates when known.
+H5 controls how a selected live photo is delivered and can configure the editing
+tools for each call.
 
 ```json
 {
   "maxCount": 2,
   "mediaTypes": ["photo", "video"],
+  "allowLivePhoto": true,
   "allowEditing": true,
-  "requireCropOnConfirm": false,
-  "prefetch": [
-    {"mimeType": "image/jpeg", "count": 2},
-    {"mimeType": "video/quicktime", "count": 1}
-  ]
+  "requireCropOnConfirm": false
 }
 ```
+
+For H5, `allowLivePhoto` defaults to `false`. A selected live photo then
+uploads one image and returns `kind: "still"`. Set it to `true` to allow a
+paired image and motion video in one `kind: "live"` item. Standalone videos
+are controlled by `mediaTypes`. Pass a JSON boolean for `allowLivePhoto`.
 
 `allowEditing` defaults to `true` and controls the photo editing tools.
 `requireCropOnConfirm` defaults to `false`. Set it to `true` to open
 the crop tool for each unedited still photo at confirmation. The user can
-adjust the crop or accept the full frame. Live photos
-retain their paired resources and videos skip the crop step. Cancelling the
+adjust the crop or accept the full frame. Live photos delivered as pairs
+and standalone videos skip the crop step. Cancelling the
 crop returns to the selection. Both options take JSON booleans. Disabling
 editing while requiring a crop returns `invalidArgument` before selection.
 
-Each ticket uses `appType=617`, the media type and its canonical filename
-extension. A format estimate counts files. For example, one live photo can
-use one image ticket and one video ticket. The uploader requests missing
-formats after confirmation, including any format introduced by editing.
-Selection count alone can be supplied without prefetch. Only matching tickets
-from the same call and login are reused. The app keeps signing parameters
-and upload credentials private.
+After confirmation, the uploader requests a credential for each delivery file
+using `appType=617`, its media type and its actual filename extension.
+The app keeps signing parameters and upload credentials private.
 
 The host can set `maxConcurrentUploads` from 1 through 18. The default is 3.
-This limits concurrent files per confirmed selection. Each live photo contributes
-two files. Speculative ticket requests during selection have a separate limit of 3.
+This limits concurrent files per confirmed selection. A live photo delivered
+as a pair contributes two files.
 
 A successful response contains HTTPS preview links in selection order.
 A selection from iOS Photos uses the current album version, including system
-crops and video trims. An album Live Photo uses the still and motion resources
+crops and video trims. When H5 enables live photos, the pair uses the still and motion resources
 from the same current rendition. If Photos cannot supply the pair, selection
 reports a preparation error. The picker can copy an unedited local video
 directly. Photos renders trimmed videos and compositions.
-A live photo occupies one item and requires both uploads. Editing a live
+A paired live photo occupies one item and requires both uploads. Editing a live
 photo in the picker or switching off motion there delivers the confirmed still.
 
 ```json

@@ -40,7 +40,9 @@ class PreparationLease {
 class CachedInspection {
   folder: ResourceFolder;
   answer: Map<string, ChannelValue>;
-  constructor(folder: ResourceFolder, answer: Map<string, ChannelValue>) {
+  allowLivePhoto: boolean;
+  constructor(folder: ResourceFolder, answer: Map<string, ChannelValue>, allowLivePhoto: boolean = true) {
+    this.allowLivePhoto = allowLivePhoto;
     this.folder = folder;
     this.answer = answer;
   }
@@ -154,7 +156,7 @@ export class MediaChannel implements MethodCallHandler {
         result.success(null);
         break;
       case 'inspect':
-        result.success(await this.inspect(call.argument('assetId') as string, call.argument('refresh') === true));
+        result.success(await this.inspect(call.argument('assetId') as string, call.argument('refresh') === true, call.argument('allowLivePhoto') !== false));
         break;
       case 'retainResources':
         result.success(this.retainResources(call));
@@ -363,14 +365,14 @@ export class MediaChannel implements MethodCallHandler {
     return total <= 256 * 1024 * 1024 && this.cache.size <= 32;
   }
 
-  private async inspect(uri: string, refresh: boolean = false): Promise<Map<string, ChannelValue>> {
+  private async inspect(uri: string, refresh: boolean = false, allowLivePhoto: boolean = true): Promise<Map<string, ChannelValue>> {
     if (this.disposed) throw new Error('媒体通道已关闭。');
     this.prepareCache();
     this.pruneAuthorizations();
     if (!this.canRead(uri)) throw new Error('请重新选择并在相册勾选此照片，以获得读取授权。');
     if (this.inspecting.has(uri)) throw new Error('此照片正在读取，请稍后重试。');
     const cached = this.cache.get(uri);
-    if (!refresh && cached && cached.answer.get('exportReady') === true && this.cacheValid(cached)) {
+    if (!refresh && cached && cached.allowLivePhoto === allowLivePhoto && cached.answer.get('exportReady') === true && this.cacheValid(cached)) {
       this.cache.delete(uri);
       this.cache.set(uri, cached);
       return cached.answer;
@@ -382,7 +384,7 @@ export class MediaChannel implements MethodCallHandler {
     this.preparationSlots++;
     this.inspecting.add(uri);
     try {
-      return await this.readInspection(uri, preparation);
+      return await this.readInspection(uri, preparation, allowLivePhoto);
     } catch (error) {
       const failure = error as BusinessError;
       if (failure.code === 201 || failure.code === 13900012) this.selected.delete(uri);
@@ -394,7 +396,7 @@ export class MediaChannel implements MethodCallHandler {
     }
   }
 
-  private async readInspection(uri: string, preparation: PreparationLease): Promise<Map<string, ChannelValue>> {
+  private async readInspection(uri: string, preparation: PreparationLease, allowLivePhoto: boolean): Promise<Map<string, ChannelValue>> {
     const helper = photoAccessHelper.getPhotoAccessHelper(this.context);
     const predicates = new dataSharePredicates.DataSharePredicates();
     predicates.equalTo(photoAccessHelper.PhotoKeys.URI, uri);
@@ -421,7 +423,8 @@ export class MediaChannel implements MethodCallHandler {
     // OHOS subtype is an enum (MOVING_PHOTO = 3), never the photo_manager Live Photo bit flag 8.
     const video = asset.photoType === photoAccessHelper.PhotoType.VIDEO;
     const moving = !video && subtype === photoAccessHelper.PhotoSubtype.MOVING_PHOTO;
-    if (moving && this.preparationSlots < 4) {
+    const deliverPair = moving && allowLivePhoto;
+    if (deliverPair && this.preparationSlots < 4) {
       preparation.capacity++;
       this.preparationSlots++;
     }
@@ -453,8 +456,8 @@ export class MediaChannel implements MethodCallHandler {
     const resources: Map<string, ChannelValue>[] = [];
     const warnings: string[] = ['资源结构可用不代表真机动态预览或完整导出已经验证。'];
     const answer = new Map<string, ChannelValue>([
-      ['assetId', uri], ['platform', 'ohos'], ['format', video ? 'video' : moving ? 'movingPhoto' : 'still'],
-      ['status', moving ? 'incomplete' : 'still'], ['displayName', asset.displayName],
+      ['assetId', uri], ['platform', 'ohos'], ['format', video ? 'video' : deliverPair ? 'movingPhoto' : 'still'],
+      ['status', deliverPair ? 'incomplete' : 'still'], ['displayName', asset.displayName],
       ['resources', resources], ['metadata', metadata], ['warnings', warnings],
       ['canPreview', false], ['exportReady', false]
     ]);
@@ -479,7 +482,7 @@ export class MediaChannel implements MethodCallHandler {
         answer.set('status', 'verified');
         answer.set('canPreview', true);
         answer.set('exportReady', true);
-      } else if (moving) {
+      } else if (deliverPair) {
         const requestStarted = Date.now();
         const photo = await this.requestMovingPhoto(asset);
         metadata.set('movingPhotoRequestMs', Date.now() - requestStarted);
@@ -536,11 +539,17 @@ export class MediaChannel implements MethodCallHandler {
         answer.set('exportReady', true);
         metadata.set('pairingSource', 'Both resources requested from the same system MovingPhoto object');
       } else {
-        const source = await fs.open(uri, fs.OpenMode.READ_ONLY);
-        try {
-          await fs.copyFile(source.fd, imagePath);
-        } finally {
-          await fs.close(source);
+        if (moving) {
+          const photo = await this.requestMovingPhoto(asset);
+          await this.contentWithTimeout(photo.requestContent(photoAccessHelper.ResourceType.IMAGE_RESOURCE,
+            fileUri.getUriFromPath(imagePath)), lease, preparation);
+        } else {
+          const source = await fs.open(uri, fs.OpenMode.READ_ONLY);
+          try {
+            await fs.copyFile(source.fd, imagePath);
+          } finally {
+            await fs.close(source);
+          }
         }
         await this.validateImage(imagePath, metadata);
         resources.push(await this.resource(imagePath, name, 'originalPhoto', this.imageMime(name, metadata)));
@@ -570,7 +579,7 @@ export class MediaChannel implements MethodCallHandler {
     let bytes = 0;
     for (const resource of resources) bytes += resource.get('bytes') as number;
     lease.bytes = bytes;
-    const entry = new CachedInspection(lease, answer);
+    const entry = new CachedInspection(lease, answer, allowLivePhoto);
     if (bytes > 256 * 1024 * 1024) {
       this.retire(lease);
       throw new LocalImportError('cache_full', '照片原始资源超过 256 MiB 缓存上限，请选择较小的照片。');

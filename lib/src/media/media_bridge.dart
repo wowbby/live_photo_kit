@@ -87,8 +87,9 @@ class _SnapshotLease {
 class MediaBridge {
   final preparation = PhotoPreparation();
   static const _channel = MethodChannel('live_photo_kit/media');
-  final Map<String, MediaAsset> _inspections = {};
-  bool? inspectedVideoType(String id) => _inspections[id]?.isVideo;
+  final _inspections = <(String, bool), MediaAsset>{};
+  bool? inspectedVideoType(String id) =>
+      _inspections[(id, options.allowLivePhoto)]?.isVideo;
   final _motionPhotoIds = ValueNotifier<Set<String>>({});
   ValueListenable<Set<String>> get motionPhotoIds => _motionPhotoIds;
 
@@ -110,9 +111,9 @@ class MediaBridge {
       platform == 'ios' && options.albumMode != PhotoMediaMode.photoOnly
           ? options.maxVideoBytes
           : null;
-  final _pendingInspections = <(String, int?), Future<MediaAsset>>{};
-  final _refreshInspections = <(String, int?), Future<MediaAsset>>{};
-  final _localPreloads = <(String, int?), Future<MediaAsset>>{};
+  final _pendingInspections = <(String, int?, bool), Future<MediaAsset>>{};
+  final _refreshInspections = <(String, int?, bool), Future<MediaAsset>>{};
+  final _localPreloads = <(String, int?, bool), Future<MediaAsset>>{};
   Set<String> _preloadSelected = {};
   final Set<String> _preloadAttempted = {};
   String? _preloadActive;
@@ -126,7 +127,8 @@ class MediaBridge {
   bool originalSelected = false;
   late var _currentImages = CurrentAlbumImageReads(_exportAlbumImage);
   bool get _currentIOSMedia =>
-      platform == 'ios' && options.currentIOSAlbumMedia;
+      platform == 'ios' &&
+      (options.currentIOSAlbumMedia || !options.allowLivePhoto);
   bool get preloadsCurrentAlbumImages =>
       options.embeddedInHostRoute &&
       (options.currentAlbumImages || _currentIOSMedia) &&
@@ -558,7 +560,11 @@ class MediaBridge {
   /// selection; this never walks the album or drains the entire selected batch.
   /// Empty selection clears queued work without canceling a shared native read.
   void preloadSelection(Iterable<String> assetIds) {
-    if (options.currentAlbumImages || _currentIOSMedia) return;
+    if (options.currentAlbumImages ||
+        _currentIOSMedia ||
+        !options.allowLivePhoto) {
+      return;
+    }
     final selected = assetIds.where((id) => id.isNotEmpty).toSet();
     if (selected.length == _preloadSelected.length &&
         selected.containsAll(_preloadSelected)) {
@@ -574,7 +580,8 @@ class MediaBridge {
     for (final id in selected) {
       if (id != active &&
           !_preloadAttempted.contains(id) &&
-          _inspections[id]?.canExportOriginals != true) {
+          _inspections[(id, options.allowLivePhoto)]?.canExportOriginals !=
+              true) {
         _preloadPending = id;
       }
     }
@@ -588,7 +595,8 @@ class MediaBridge {
     if (id == null ||
         !_preloadSelected.contains(id) ||
         _preloadAttempted.contains(id) ||
-        _inspections[id]?.canExportOriginals == true) {
+        _inspections[(id, options.allowLivePhoto)]?.canExportOriginals ==
+            true) {
       return;
     }
     _preloadActive = id;
@@ -599,9 +607,10 @@ class MediaBridge {
   Future<void> _preload(String id) async {
     try {
       // Reuse local iOS data without starting speculative iCloud downloads.
+      final cacheKey = (id, options.allowLivePhoto);
       final MediaAsset asset;
       if (platform == 'ios') {
-        final key = (id, _albumByteLimit);
+        final key = (id, _albumByteLimit, options.allowLivePhoto);
         final local =
             _inspectNative(id, maxVideoBytes: key.$2, allowNetwork: false)
                 .whenComplete(() {
@@ -612,11 +621,12 @@ class MediaBridge {
       } else {
         asset = await inspect(id);
       }
-      if (!asset.canExportOriginals && identical(_inspections[id], asset)) {
+      if (!asset.canExportOriginals &&
+          identical(_inspections[cacheKey], asset)) {
         // Native adapters retry incomplete resources on the next ordinary read.
         // Do not let a speculative incomplete Dart snapshot hide that retry,
         // and never evict a newer explicit refresh which finished in parallel.
-        _inspections.remove(id);
+        _inspections.remove(cacheKey);
       }
     } catch (_) {
       // Background preparation is best-effort. iOS foreground callers retry
@@ -647,7 +657,7 @@ class MediaBridge {
       return _currentImages.read(id);
     }
     final limit = _albumByteLimit;
-    final local = _localPreloads[(id, limit)];
+    final local = _localPreloads[(id, limit, options.allowLivePhoto)];
     if (local != null) {
       try {
         await local;
@@ -659,10 +669,13 @@ class MediaBridge {
   Future<MediaAsset> _exportAlbumImage(String id) async {
     final root = _editDirectoryOverride!;
     final useCurrentMedia = _currentIOSMedia;
+    final allowLivePhoto = options.allowLivePhoto;
     final writer = EditDraftStore.retainDirectory(root);
     try {
       final dir = await root.createTemp('album_image_');
-      if (useCurrentMedia) return await _exportCurrentMedia(id, dir);
+      if (useCurrentMedia) {
+        return await _exportCurrentMedia(id, dir, allowLivePhoto);
+      }
       final value = await _channel.invokeMapMethod<String, dynamic>(
           'exportCurrentAlbumImage',
           {'assetId': id, 'destinationDirectory': dir.path});
@@ -713,11 +726,13 @@ class MediaBridge {
     }
   }
 
-  Future<MediaAsset> _exportCurrentMedia(String id, Directory dir) async {
+  Future<MediaAsset> _exportCurrentMedia(
+      String id, Directory dir, bool allowLivePhoto) async {
     final value = await _channel
         .invokeMapMethod<Object?, Object?>('exportCurrentAlbumMedia', {
       'assetId': id,
       'destinationDirectory': dir.path,
+      if (!allowLivePhoto) 'allowLivePhoto': false,
     });
     if (value == null) throw StateError('无法读取相册当前版本。');
     final media = MediaAsset.fromMap(value);
@@ -769,7 +784,9 @@ class MediaBridge {
         const {'ios', 'android'}.contains(platform)) {
       return inspect(id, refresh: preloadsCurrentAlbumImages);
     }
-    if (_inspections[id]?.canExportOriginals == true && platform != 'ohos') {
+    if (_inspections[(id, options.allowLivePhoto)]?.canExportOriginals ==
+            true &&
+        platform != 'ohos') {
       return _inspectNative(id,
           maxVideoBytes: _albumByteLimit, revalidate: true);
     }
@@ -789,16 +806,20 @@ class MediaBridge {
         return capture;
       });
     }
-    final key = (id, maxVideoBytes);
+    final cacheKey = (id, options.allowLivePhoto);
+    final key = (id, maxVideoBytes, cacheKey.$2);
     final pending = _pendingInspections[key];
     if (refresh) {
       final refreshing = _refreshInspections[key];
       if (refreshing != null) return refreshing;
-      _inspections.remove(id);
+      _inspections.remove(cacheKey);
     } else {
       if (pending != null) return pending;
     }
-    final cached = _inspections[id];
+    // HarmonyOS serializes reads by URI even when two visits requested different renditions.
+    final otherModeRead =
+        _pendingInspections[(id, maxVideoBytes, !cacheKey.$2)];
+    final cached = _inspections[cacheKey];
     late final Future<MediaAsset> request;
     request = () async {
       try {
@@ -813,12 +834,14 @@ class MediaBridge {
           }
           return cached;
         }
-        if (identical(_inspections[id], cached)) _inspections.remove(id);
+        if (identical(_inspections[cacheKey], cached)) {
+          _inspections.remove(cacheKey);
+        }
         // Native adapters own mutable cache directories. Finish the old read
         // before replacing them, even if it failed. New callers join this read.
-        if (pending != null) {
+        for (final read in [pending, otherModeRead].nonNulls) {
           try {
-            await pending;
+            await read;
           } catch (_) {
             // An explicit refresh is also a retry of a failed read.
           }
@@ -827,12 +850,14 @@ class MediaBridge {
             await _channel.invokeMapMethod<Object?, Object?>('inspect', {
           'assetId': id,
           if (refresh) 'refresh': true,
+          if (!key.$3) 'allowLivePhoto': false,
           if (maxVideoBytes != null) 'maxVideoBytes': maxVideoBytes,
           if (!allowNetwork) 'allowNetwork': false
         });
         if (result == null) throw StateError('原生适配未返回资源详情');
         final media = MediaAsset.fromMap(result);
         if (platform == 'android' &&
+            cacheKey.$2 &&
             identical(_pendingInspections[key], request)) {
           _recordMotionType(media);
         }
@@ -841,7 +866,7 @@ class MediaBridge {
           // A foreground continuation can run before the background observer.
           // Keep speculative incomplete results out of the cache from the start
           // so that continuation's ordinary retry cannot see a poisoned entry.
-          _inspections[id] = media;
+          _inspections[cacheKey] = media;
           // Native caches are bounded too. Do not retain every inspected URI
           // for the entire lifetime of the demo.
           if (_inspections.length > 32) {

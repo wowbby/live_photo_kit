@@ -2,7 +2,6 @@
 library;
 
 import 'dart:async';
-import 'dart:collection';
 import 'dart:io';
 
 import 'package:flutter/widgets.dart';
@@ -17,13 +16,6 @@ import 'src/media/media_file_extension.dart';
 
 export 'src/ess/ess_preview_transport.dart'
     show EssUploadUrlRequester, EssPreviewTicketRequestTransient;
-
-/// An estimate of physical files in one format, used only for pre-signing.
-class EssPreviewHint {
-  const EssPreviewHint({required this.mimeType, required this.count});
-  final String mimeType;
-  final int count;
-}
 
 class EssPreviewUploader {
   EssPreviewUploader({
@@ -62,25 +54,11 @@ class EssPreviewUploader {
     final options = parseEssPickerOptions(arguments,
         embeddedInHostRoute: embeddedInHostRoute,
         uploadIndicatorBuilder: uploadIndicatorBuilder);
-    final hints = arguments['prefetch'] ?? [];
-    if (options == null || hints is! List || hints.length > 18) {
-      return _error('invalidArgument');
-    }
-    final prefetch = <EssPreviewHint>[];
-    for (final hint in hints) {
-      if (hint is! Map ||
-          hint['mimeType'] is! String ||
-          hint['count'] is! int) {
-        return _error('invalidArgument');
-      }
-      prefetch.add(
-          EssPreviewHint(mimeType: hint['mimeType'], count: hint['count']));
-    }
+    if (options == null) return _error('invalidArgument');
     Map<String, Object?>? confirmed;
     return _visit(
       maxCount: options.maxCount,
-      prefetch: prefetch,
-      pick: (pool) => openUploadingPhotoPicker(context,
+      pick: () => openUploadingPhotoPicker(context,
           bridge: _pickerBridge,
           options: options, uploadSelection: (items, progress) async {
         confirmed = null;
@@ -92,7 +70,7 @@ class EssPreviewUploader {
         progress.addListener(onCancel);
         try {
           progress.checkCancelled();
-          final result = await _uploadItems(items, options.maxCount, pool,
+          final result = await _uploadItems(items, options.maxCount,
               attempt: attempt, progress: progress);
           progress.checkCancelled();
           confirmed = result;
@@ -102,7 +80,7 @@ class EssPreviewUploader {
           progress.removeListener(onCancel);
         }
       }),
-      deliver: (_, __) => confirmed ?? _error('requestFailed'),
+      deliver: (_) => confirmed ?? _error('requestFailed'),
     );
   }
 
@@ -110,32 +88,24 @@ class EssPreviewUploader {
   Future<Map<String, Object?>> chooseMediaAndUploadToEss({
     required Future<PhotoPickerResult> Function() pick,
     int maxCount = 9,
-    List<EssPreviewHint> prefetch = const [],
   }) =>
       _visit(
           maxCount: maxCount,
-          prefetch: prefetch,
-          pick: (_) => pick(),
-          deliver: (items, pool) => _uploadItems(items, maxCount, pool));
+          pick: pick,
+          deliver: (items) => _uploadItems(items, maxCount));
 
   Future<Map<String, Object?>> _visit({
     required int maxCount,
-    required List<EssPreviewHint> prefetch,
-    required Future<PhotoPickerResult> Function(_TicketPool pool) pick,
-    required FutureOr<Map<String, Object?>> Function(
-            List<PhotoItem> items, _TicketPool pool)
+    required Future<PhotoPickerResult> Function() pick,
+    required FutureOr<Map<String, Object?>> Function(List<PhotoItem> items)
         deliver,
   }) async {
-    if (maxCount < 1 || maxCount > 9 || !_validHints(prefetch, maxCount)) {
-      return _error('invalidArgument');
-    }
-    final pool = _TicketPool(_transport);
-    if (prefetch.isNotEmpty) unawaited(pool.prepare(prefetch, _readToken));
+    if (maxCount < 1 || maxCount > 9) return _error('invalidArgument');
     PhotoPickerResult? selection;
     try {
-      selection = await pick(pool);
+      selection = await pick();
       if (selection.isCancelled) return {'status': 'cancelled', 'items': []};
-      return await deliver(selection.items, pool);
+      return await deliver(selection.items);
     } on _UploadFailure catch (failure) {
       return {
         ..._error(failure.code),
@@ -147,15 +117,12 @@ class EssPreviewUploader {
     } catch (_) {
       return _error('requestFailed');
     } finally {
-      pool.stopPreparing();
       await selection?.dispose();
     }
   }
 
-  Future<Map<String, Object?>> _uploadItems(
-      List<PhotoItem> items, int maxCount, _TicketPool pool,
+  Future<Map<String, Object?>> _uploadItems(List<PhotoItem> items, int maxCount,
       {EssUploadAttempt? attempt, PhotoPreparation? progress}) async {
-    pool.stopPreparing();
     if (items.isEmpty || items.length > maxCount) {
       throw const _UploadFailure('invalidSelection');
     }
@@ -178,7 +145,7 @@ class EssPreviewUploader {
       await _inParallel(jobs, maxConcurrentUploads, (job) async {
         attempt?.checkCancelled();
         try {
-          final url = await pool.upload(job.file, token,
+          final url = await _uploadFile(job.file, token,
               attempt: attempt,
               onProgress: singleVideo && progress != null
                   ? (sent, total) {
@@ -215,6 +182,21 @@ class EssPreviewUploader {
     return {'status': 'success', 'items': output};
   }
 
+  Future<String> _uploadFile(PhotoFile resource, String token,
+      {EssUploadAttempt? attempt, void Function(int, int)? onProgress}) async {
+    final file = File(resource.path);
+    if (await file.length() != resource.bytes) {
+      throw const FileSystemException('Delivery file size changed.');
+    }
+    return _transport.upload(
+        file: file,
+        mediaType: resource.role == PhotoFileRole.image ? '0' : '3',
+        nameExtension: mediaFileExtension(resource.mimeType)!,
+        accessToken: token,
+        attempt: attempt,
+        onProgress: onProgress);
+  }
+
   Future<String> _readToken() async {
     try {
       return await getAccessToken().timeout(const Duration(seconds: 10));
@@ -225,24 +207,6 @@ class EssPreviewUploader {
 }
 
 Map<String, Object?> _error(String code) => {'status': 'error', 'code': code};
-
-bool _validHints(List<EssPreviewHint> hints, int maxCount) {
-  int images = 0, videos = 0;
-  for (final hint in hints) {
-    if (hint.count < 1 ||
-        hint.count > maxCount ||
-        mediaFileExtension(hint.mimeType) == null) {
-      return false;
-    }
-    if (hint.mimeType.startsWith('image/')) {
-      images += hint.count;
-    } else {
-      videos += hint.count;
-    }
-    if (images > maxCount || videos > maxCount) return false;
-  }
-  return true;
-}
 
 typedef _UploadFile = ({int index, PhotoFile file});
 
@@ -308,77 +272,4 @@ Future<void> _inParallel<T>(
 
   await Future.wait(
       [for (int i = 0; i < jobs.length && i < concurrency; i++) worker()]);
-}
-
-/// Per-call tickets, bound to the login and exact delivery format. An unused
-/// ticket has no file contents and is never handed to another H5 call.
-class _TicketPool {
-  _TicketPool(this.transport);
-  final EssPreviewTransport transport;
-  final _tickets = <String, Queue<Future<EssPreviewTicket?>>>{};
-  bool _preparing = true;
-  String? _token;
-
-  void stopPreparing() => _preparing = false;
-
-  Future<EssPreviewTicket> _request(String mime, String token) =>
-      transport.requestTicket(
-          mediaType: mime.startsWith('image/') ? '0' : '3',
-          nameExtension: mediaFileExtension(mime)!,
-          accessToken: token);
-
-  Future<void> prepare(
-      List<EssPreviewHint> hints, Future<String> Function() getToken) async {
-    try {
-      final token = await getToken();
-      if (!_preparing || token.isEmpty) return;
-      _token = token;
-      final formats = [
-        for (final hint in hints) ...List.filled(hint.count, hint.mimeType)
-      ];
-      await _inParallel(formats, 3, (mime) async {
-        if (!_preparing) return;
-        final ticket = _tryPrepare(mime, token);
-        _tickets.putIfAbsent(mime, Queue.new).add(ticket);
-        await ticket;
-      });
-    } catch (_) {
-      // Speculative signing is optional. Confirmation uses the current login.
-    }
-  }
-
-  Future<EssPreviewTicket?> _tryPrepare(String mime, String token) async {
-    try {
-      return await _request(mime, token);
-    } catch (_) {
-      return null;
-    }
-  }
-
-  Future<String> upload(PhotoFile resource, String token,
-      {EssUploadAttempt? attempt, void Function(int, int)? onProgress}) async {
-    attempt?.checkCancelled();
-    final file = File(resource.path);
-    if (await file.length() != resource.bytes) {
-      throw const FileSystemException('Delivery file size changed.');
-    }
-    final mime = resource.mimeType;
-    final queue = _tickets[mime];
-    attempt?.checkCancelled();
-    final reservation = token == _token && queue != null && queue.isNotEmpty
-        ? queue.removeFirst()
-        : null;
-    final reserved = reservation == null
-        ? null
-        : await (attempt?.waitFor(reservation) ?? reservation);
-    attempt?.checkCancelled();
-    return transport.upload(
-        file: file,
-        mediaType: mime.startsWith('image/') ? '0' : '3',
-        nameExtension: mediaFileExtension(mime)!,
-        accessToken: token,
-        preparedTicket: reserved,
-        attempt: attempt,
-        onProgress: onProgress);
-  }
 }

@@ -70,7 +70,7 @@ final class CurrentAlbumMediaExport: NSObject, PHPhotoLibraryChangeObserver {
 
     static func currentVersion(id: String) throws -> String? { version(try asset(id)) }
 
-    func read(id: String, directory: String, completion: @escaping ([String: Any]?) -> Void) {
+    func read(id: String, directory: String, allowLivePhoto: Bool = true, completion: @escaping ([String: Any]?) -> Void) {
         queue.async {
             guard !self.disposed, let asset = try? Self.asset(id),
                   let folder = CurrentAlbumImageExport.draft(directory) else {
@@ -91,7 +91,7 @@ final class CurrentAlbumMediaExport: NSObject, PHPhotoLibraryChangeObserver {
             }
             job.watchdog = timer; timer.resume()
             if asset.mediaType == .video { self.video(asset, job) }
-            else if asset.mediaSubtypes.contains(.photoLive) || asset.playbackStyle == .livePhoto { self.live(asset, job) }
+            else if allowLivePhoto && (asset.mediaSubtypes.contains(.photoLive) || asset.playbackStyle == .livePhoto) { self.live(asset, job) }
             else { self.still(asset, job) }
         }
     }

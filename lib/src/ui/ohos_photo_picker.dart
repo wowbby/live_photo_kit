@@ -769,6 +769,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                       if (widget.maxDurationSeconds != null)
                         'maxVideoSeconds': widget.maxDurationSeconds!,
                       'albumMode': widget.bridge.options.albumMode.name,
+                      'allowLivePhoto': widget.bridge.options.allowLivePhoto,
                       if (widget.bridge.options.maxVideoBytes != null)
                         'maxVideoBytes': widget.bridge.options.maxVideoBytes,
                       if (widget.bridge.options.maxVideoDuration != null)
