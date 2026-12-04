@@ -10,15 +10,22 @@ import 'support/photo_editor_fixture.dart';
 
 void main() {
   test('H5 crop ratios accept exactly the five editor presets or omission', () {
-    for (final ratio in PhotoCropRatio.values) {
-      final options = parseEssPickerOptions({'defaultCropRatio': ratio.value},
+    for (final (value, ratio, label) in [
+      ('original', PhotoCropRatio.original, '原比例'),
+      ('1x1', PhotoCropRatio.square, '1:1'),
+      ('4x3', PhotoCropRatio.landscape, '4:3'),
+      ('3x4', PhotoCropRatio.portrait, '3:4'),
+      ('16x9', PhotoCropRatio.widescreen, '16:9'),
+    ]) {
+      final options = parseEssPickerOptions({'defaultCropRatio': value},
           embeddedInHostRoute: true);
       expect(options!.defaultCropRatio, ratio);
+      expect(ratio.label, label);
     }
     expect(
         parseEssPickerOptions({}, embeddedInHostRoute: true)!.defaultCropRatio,
         isNull);
-    for (final raw in [null, 1, '4/3']) {
+    for (final raw in [null, 1, '4/3', '4:3', '4X3', '4×3']) {
       expect(
           parseEssPickerOptions({'defaultCropRatio': raw},
               embeddedInHostRoute: true),
