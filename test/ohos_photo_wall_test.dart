@@ -52,14 +52,23 @@ void main() {
       return null;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
-    final confirmed = <String>[];
+    final batches = <List<String>>[];
+    final previewPresentAtUpload = <bool>[];
     await tester.pumpWidget(MaterialApp(
         home: OhosPhotoPickerScreen(
       bridge: _Bridge(),
       initialSelection: const [],
       maxAssets: 3,
-      onConfirm: (items) async =>
-          confirmed.addAll(items.map((item) => item.id)),
+      onConfirm: (items) async {
+        previewPresentAtUpload.add(find
+            .byKey(const Key('preview-selection-done'), skipOffstage: false)
+            .evaluate()
+            .isNotEmpty);
+        batches.add(items.map((item) => item.id).toList());
+        if (batches.length == 1) {
+          throw PlatformException(code: 'upload_failed', message: '上传失败，请重试');
+        }
+      },
     )));
     await tester.pumpAndSettle();
     final grid = tester.widget<GridView>(find.byType(GridView));
@@ -81,14 +90,25 @@ void main() {
     // Open the image body, swipe once, and return without changing the selection.
     await tester.tap(find.byKey(ValueKey(ids[0])));
     await tester.pumpAndSettle();
-    expect(find.text('1 / 5'), findsOneWidget);
+    expect(tester.widget<AppBar>(find.byType(AppBar)).title, isNull);
+    final firstMask = find.byKey(ValueKey('preview-deselected-${ids[0]}'));
+    expect(firstMask.hitTestable(), findsOneWidget);
     await tester.drag(find.byType(PageView), const Offset(-620, 0));
     await tester.pumpAndSettle();
-    expect(find.text('2 / 5'), findsOneWidget);
+    expect(tester.widget<AppBar>(find.byType(AppBar)).title, isNull);
+    expect(firstMask, findsNothing);
+    expect(find.byKey(ValueKey('preview-deselected-${ids[1]}')).hitTestable(),
+        findsOneWidget);
     expect(authorized.toSet(), {ids[0], ids[1]});
-    await tester.binding.handlePopRoute();
+    await tester.tap(find.byKey(const Key('preview-selection-done')));
     await tester.pumpAndSettle();
     expect(find.text('上传'), findsOneWidget);
+    expect(
+        tester
+            .widget<FilledButton>(find.byKey(const Key('album-confirm')))
+            .onPressed,
+        isNull);
+    expect(batches, isEmpty);
     authorized.clear();
     await tester.tap(find.byKey(ValueKey('album-select-${ids[3]}')));
     await tester.pumpAndSettle();
@@ -96,14 +116,37 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('1'), findsNothing);
     expect(find.text('上传（2）'), findsOneWidget);
+    // The first album photo was checked second. Its neighbor is unchecked.
+    await tester.tap(find.byKey(ValueKey(ids[0])));
+    await tester.pumpAndSettle();
+    expect(find.text('2/2'), findsOneWidget);
+    await tester.drag(find.byType(PageView), const Offset(-620, 0));
+    await tester.pumpAndSettle();
+    expect(tester.widget<AppBar>(find.byType(AppBar)).title, isNull);
+    await tester.tap(find.byKey(const Key('preview-selection-done')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('album-preview')));
     await tester.pumpAndSettle();
-    expect(find.text('1 / 2'), findsOneWidget);
-    await tester.binding.handlePopRoute();
+    expect(find.text('1/2'), findsOneWidget);
+    await tester.drag(find.byType(PageView), const Offset(-620, 0));
     await tester.pumpAndSettle();
+    expect(find.text('2/2'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('preview-selection-done')));
+    await tester.pumpAndSettle();
+    expect(batches, isEmpty);
+    expect(find.text('上传（2）'), findsOneWidget);
+    authorized.clear();
     await tester.tap(find.text('上传（2）'));
     await tester.pumpAndSettle();
-    expect(confirmed, [ids[3], ids[0]]);
+    expect(previewPresentAtUpload, [false]);
+    expect(batches.single, [ids[3], ids[0]]);
+    expect(find.text('上传（2）'), findsOneWidget);
+    await tester.tap(find.text('上传（2）'));
+    await tester.pumpAndSettle();
+    expect(batches, [
+      [ids[3], ids[0]],
+      [ids[3], ids[0]],
+    ]);
     expect(authorized.toSet(), {ids[0], ids[3]});
   });
   testWidgets(

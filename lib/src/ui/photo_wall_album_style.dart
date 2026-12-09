@@ -18,6 +18,25 @@ abstract final class PhotoWallAlbumStyle {
     colors: [accent, Color(0xff46dde0)],
     stops: [.26, .92],
   );
+
+  static ButtonStyle uploadColors(ButtonStyle base) => base.copyWith(
+        foregroundColor: WidgetStateProperty.resolveWith((states) =>
+            states.contains(WidgetState.disabled)
+                ? const Color(0xff757575)
+                : Colors.white),
+        backgroundColor: WidgetStateProperty.resolveWith((states) =>
+            states.contains(WidgetState.disabled)
+                ? const Color(0xffe4e4e4)
+                : accent),
+        backgroundBuilder: (context, states, child) {
+          if (states.contains(WidgetState.disabled)) return child!;
+          return Ink(
+            decoration: const ShapeDecoration(
+                shape: StadiumBorder(), gradient: uploadGradient),
+            child: child,
+          );
+        },
+      );
 }
 
 class PhotoWallAlbumBar extends StatelessWidget {
@@ -72,27 +91,13 @@ class PhotoWallAlbumBar extends StatelessWidget {
               child: FilledButton(
                 key: const Key('album-confirm'),
                 onPressed: onUpload,
-                style: FilledButton.styleFrom(
-                  foregroundColor: Colors.white,
-                  backgroundColor: PhotoWallAlbumStyle.accent,
-                  disabledBackgroundColor: const Color(0xffe4e4e4),
-                  disabledForegroundColor: const Color(0xff757575),
+                style: PhotoWallAlbumStyle.uploadColors(FilledButton.styleFrom(
                   minimumSize: const Size(95, 34),
                   padding: horizontal,
                   shape: const StadiumBorder(),
                   tapTargetSize: MaterialTapTargetSize.padded,
                   textStyle: label,
-                  backgroundBuilder: (context, states, child) {
-                    if (states.contains(WidgetState.disabled)) return child!;
-                    return Ink(
-                      decoration: const ShapeDecoration(
-                        shape: StadiumBorder(),
-                        gradient: PhotoWallAlbumStyle.uploadGradient,
-                      ),
-                      child: child,
-                    );
-                  },
-                ),
+                )),
                 child: Text(uploadLabel,
                     maxLines: 1, overflow: TextOverflow.ellipsis),
               ),

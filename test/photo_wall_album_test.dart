@@ -29,6 +29,10 @@ class _PhotoLibrary extends TestPhotoLibrary {
 }
 
 class _Bridge extends MediaBridge {
+  _Bridge({this.liveId});
+
+  final String? liveId;
+
   @override
   String get platform =>
       defaultTargetPlatform == TargetPlatform.iOS ? 'ios' : 'android';
@@ -38,7 +42,8 @@ class _Bridge extends MediaBridge {
 
   @override
   Future<MediaAsset> inspect(String id, {bool refresh = false}) async =>
-      MediaAsset.fromMap({'assetId': id, 'format': 'still'});
+      MediaAsset.fromMap(
+          {'assetId': id, 'format': id == liveId ? 'livePhoto' : 'still'});
 }
 
 void main() {
@@ -55,6 +60,147 @@ void main() {
           options.photoWallAlbum, types.length == 1 && types.first == 'photo');
     }
   });
+
+  testWidgets(
+      'preview Done returns the checked items and waits for album Upload',
+      (tester) async {
+    tester.view.devicePixelRatio = 2;
+    tester.view.physicalSize = const Size(780, 1688);
+    addTearDown(tester.view.reset);
+    final library = _PhotoLibrary();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const gallery = MethodChannel('com.fluttercandies/photo_manager');
+    const media = MethodChannel('live_photo_kit/media');
+    messenger.setMockMethodCallHandler(gallery, library.call);
+    messenger.setMockMethodCallHandler(
+        media,
+        (call) async => call.method == 'readLocalAlbumGridThumbnail'
+            ? await library.call(const MethodCall('getThumb'))
+            : null);
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(gallery, null);
+      messenger.setMockMethodCallHandler(media, null);
+    });
+
+    const home = Key('test-home');
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(key: home)));
+    final context = tester.element(find.byKey(home));
+    final liveId = library.id(3);
+    final bridge = _Bridge(liveId: liveId);
+    final submissions = <List<SelectedAsset>>[];
+    final result = bridge.withEditDirectory(
+        Directory.systemTemp,
+        () => bridge.pick(context, const [], onConfirm: (selection) async {
+              submissions.add(selection);
+            }),
+        options: const PhotoPickerOptions(
+            photoWallAlbum: true,
+            allowLivePhoto: true,
+            embeddedInHostRoute: true));
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+
+    final done = find.byKey(const Key('preview-selection-done'));
+    final upload = find.byKey(const Key('album-confirm'));
+    final toggle = find.byKey(const Key('preview-selection-toggle'));
+    final pageNumber = find.descendant(
+        of: find.byType(AppBar),
+        matching: find.textContaining(RegExp(r'^\d+/\d+$')));
+    await tester.tap(find.byKey(ValueKey(library.id(0))));
+    await tester.pumpAndSettle();
+    expect(pageNumber, findsNothing);
+    final firstMask =
+        find.byKey(ValueKey('preview-deselected-${library.id(0)}'));
+    expect(firstMask.hitTestable(), findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(find.text('1/1'), findsOneWidget);
+    expect(firstMask, findsNothing);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(find.text('1/1'), findsOneWidget);
+    final finish = tester.widget<ButtonStyleButton>(done).onPressed!;
+    finish();
+    finish();
+    await tester.pumpAndSettle();
+    expect(submissions, isEmpty);
+    expect(done, findsNothing);
+    expect(tester.widget<ButtonStyleButton>(upload).onPressed, isNull);
+
+    final selectStill = find.byKey(ValueKey('album-select-${library.id(1)}'));
+    await tester.tap(selectStill);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('album-preview')));
+    await tester.pumpAndSettle();
+    expect(find.text('1/1'), findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(find.text('1/1'), findsOneWidget);
+    await tester.tap(done);
+    await tester.pumpAndSettle();
+    expect(submissions, isEmpty);
+    expect(tester.widget<ButtonStyleButton>(upload).onPressed, isNull);
+
+    await tester.tap(selectStill);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(ValueKey(liveId)));
+    await tester.pumpAndSettle();
+    expect(pageNumber, findsNothing);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(find.text('2/2'), findsOneWidget);
+    await tester
+        .tap(find.byKey(ValueKey('preview-thumbnail-${library.id(1)}')));
+    await tester.pumpAndSettle();
+    expect(find.text('1/2'), findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(find.text('1/2'), findsOneWidget);
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(find.text('1/2'), findsOneWidget);
+    await tester.tap(find.byKey(ValueKey('preview-thumbnail-$liveId')));
+    await tester.pumpAndSettle();
+    expect(find.text('2/2'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('preview-motion-toggle')));
+    await tester.pumpAndSettle();
+    await tester.tap(done);
+    await tester.pumpAndSettle();
+    expect(submissions, isEmpty);
+    expect(done, findsNothing);
+    expect(find.text('上传（2）'), findsOneWidget);
+    expect(find.byKey(const Key('picker-upload-card')), findsNothing);
+
+    final thirdId = library.id(0);
+    final thirdMark = find.byKey(ValueKey('album-select-$thirdId'));
+    await tester.tap(thirdMark);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('album-preview')));
+    await tester.pumpAndSettle();
+    expect(find.text('1/3'), findsOneWidget);
+    for (var page = 2; page <= 3; page++) {
+      await tester.drag(find.byType(PageView), const Offset(-300, 0));
+      await tester.pumpAndSettle();
+      expect(find.text('$page/3'), findsOneWidget);
+    }
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(find.text('3/3'), findsOneWidget);
+    expect(find.byKey(ValueKey('preview-deselected-$thirdId')), findsOneWidget);
+    await tester.tap(done);
+    await tester.pumpAndSettle();
+    expect(submissions, isEmpty);
+    expect(find.text('上传（2）'), findsOneWidget);
+    await tester.tap(upload);
+    await tester.pumpAndSettle();
+    final expected = [liveId, library.id(1)];
+    expect(submissions.single.map((a) => a.id), expected);
+    expect(submissions.single.first.motionEnabled, isFalse);
+    expect((await result)!.map((a) => a.id), expected);
+  },
+      variant: const TargetPlatformVariant(
+          {TargetPlatform.android, TargetPlatform.iOS}));
 
   testWidgets('ESS photo album shows three columns and submits in tap order',
       (tester) async {

@@ -702,12 +702,17 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
         await PhotoThumbnail.precachePreviewCover(context, path);
       }
       if (!mounted || _closing || !_foreground) return;
+      if (_isWallAlbum && _inNativePreview) {
+        // A review opened from the system browser should return to the grid.
+        await _channel?.invokeMethod<void>('exitPreview');
+        if (!mounted || _closing || !_foreground) return;
+      }
       _warmingPreview = false;
       await _updateViewport();
       if (!mounted || _closing || !_foreground) return;
       Widget preview(BuildContext previewContext) => PhotoPreviewScreen(
             bridge: widget.bridge,
-            completionLabel: widget.completionLabel,
+            completionLabel: _isWallAlbum ? '完成' : widget.completionLabel,
             assets: candidates,
             initialIndex: index < 0 ? 0 : index,
             initialInspection: SynchronousFuture(media),
@@ -729,12 +734,14 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
               }
               _ids = selection.map((asset) => asset.id).toList();
             },
-            onComplete: direct ? _confirmWallItems : widget.onConfirm,
-            onConfirmed: (selection) {
-              if (previewContext.mounted) {
-                Navigator.of(previewContext).pop(selection);
-              }
-            },
+            onComplete: _isWallAlbum ? null : widget.onConfirm,
+            onConfirmed: _isWallAlbum
+                ? null
+                : (selection) {
+                    if (previewContext.mounted) {
+                      Navigator.of(previewContext).pop(selection);
+                    }
+                  },
           );
       // The system grid is a native overlay. Once it hides, sliding the
       // Flutter page in would expose the empty area underneath it.
@@ -1171,8 +1178,10 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   Widget _actionBar(bool available, bool enabled, String? current, bool canEdit,
       bool spinning) {
     final video = widget.bridge.options.albumMode == PhotoMediaMode.videoOnly;
-    final label =
-        widget.referencesOnly && video && widget.completionLabel == '完成'
+    final finishPreview = _isWallAlbum && _inNativePreview;
+    final label = finishPreview
+        ? '完成'
+        : widget.referencesOnly && video && widget.completionLabel == '完成'
             ? '确认'
             : widget.completionLabel;
     return MediaActionBar(
@@ -1214,13 +1223,17 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
           key: const Key('album-complete'),
           onPressed: available &&
                   !_checkingVideo &&
-                  (_ids.isNotEmpty || current != null)
-              ? _complete
+                  (finishPreview || _ids.isNotEmpty || current != null)
+              ? (finishPreview ? _back : _complete)
               : null,
-          style: _completing ? MediaStyle.submitting : MediaStyle.primary,
+          style: finishPreview
+              ? PhotoWallAlbumStyle.uploadColors(MediaStyle.primary)
+              : _completing
+                  ? MediaStyle.submitting
+                  : MediaStyle.primary,
           child: MediaConfirmLabel(
               label,
-              widget.referencesOnly && video
+              finishPreview || (widget.referencesOnly && video)
                   ? ''
                   : current != null
                       ? '（当前${video ? '视频' : widget.bridge.options.albumMode == PhotoMediaMode.photoOnly ? '照片' : '项目'}）'

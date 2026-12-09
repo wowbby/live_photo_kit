@@ -8,6 +8,10 @@ import '../media/photo_edit.dart';
 import '../media/photo_preparation.dart';
 import 'photo_editor_screen.dart';
 import 'photo_thumbnail.dart';
+import 'photo_wall_album_style.dart';
+import 'photo_wall_edit_dialog.dart';
+import 'photo_wall_grid_marks.dart';
+import 'photo_wall_preview_motion.dart';
 import 'recorded_video_preview.dart';
 import 'media_style.dart';
 
@@ -85,6 +89,10 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
     for (final asset in widget.initialSelection ?? widget.assets)
       asset.id: asset,
   };
+  // Photo-wall thumbnails keep their slot for this preview visit, even when
+  // unchecked. Only _selection determines the upload order and count.
+  late final _wallThumbnails = Map.of(_selection);
+  final _wallThumbnailScroll = ScrollController();
   late final List<SelectedAsset> _assets = [
     ...widget.assets.map((asset) => _selection[asset.id] ?? asset),
     ..._selection.values.where((selected) =>
@@ -121,8 +129,13 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   List<SelectedAsset>? _pendingConfirmation;
   late String? _notice = widget.initialNotice;
 
+  bool get _photoWall => widget.bridge.options.photoWallAlbum;
+  String get _completionLabel => _photoWall ? '完成' : widget.completionLabel;
+
   bool get _canEdit =>
       widget.onEdited != null && widget.bridge.options.allowEditing;
+  bool get _canEditCurrent =>
+      _canEdit && (!_photoWall || _selection.containsKey(_assets[_index].id));
   bool get _canToggleMotion =>
       widget.onEdited != null && widget.bridge.options.allowLivePhoto;
   bool get _canSubmit =>
@@ -146,6 +159,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
     if (widget.loadMore != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _loadMoreIfNeeded());
     }
+    _revealBrowsingThumbnail();
     if (widget.editOnEntry) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _edit();
@@ -253,6 +267,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
     for (final controller in _transforms.values) {
       controller.dispose();
     }
+    _wallThumbnailScroll.dispose();
     _pages.dispose();
     super.dispose();
   }
@@ -427,6 +442,9 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
 
   void _updateSelected(SelectedAsset asset) {
     if (_selection.containsKey(asset.id)) _selection[asset.id] = asset;
+    if (_photoWall && _wallThumbnails.containsKey(asset.id)) {
+      _wallThumbnails[asset.id] = asset;
+    }
   }
 
   void _showSelectionLimit() => setState(() {
@@ -476,6 +494,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       if (_selection.remove(asset.id) == null) {
         if (widget.maxSelection == 1) _selection.clear();
         _selection[asset.id] = asset;
+        if (_photoWall) _wallThumbnails[asset.id] = asset;
       }
       _notice = null;
     });
@@ -601,7 +620,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   }
 
   Future<void> _edit() async {
-    if (_navigating || !_canEdit) return;
+    if (_navigating || !_canEditCurrent) return;
     _stopPlayback();
     final selected = _assets[_index];
     setState(() {
@@ -620,25 +639,31 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
         setState(() => _notice = '视频可预览和选择。');
         return;
       }
-      if (original.isMotion && selected.edit == null) {
-        final proceed = await showDialog<bool>(
-          context: context,
-          builder: (context) => Theme(
-              data: MediaStyle.theme,
-              child: AlertDialog(
-                title: const Text('编辑将关闭动态效果'),
-                content: const Text('编辑后将使用静态副本，原始动态照片仍会保留。'),
-                actions: [
-                  TextButton(
-                      onPressed: () => Navigator.pop(context, false),
-                      child: const Text('取消')),
-                  TextButton(
-                      key: const Key('preview-confirm-static-edit'),
-                      onPressed: () => Navigator.pop(context, true),
-                      child: const Text('继续编辑')),
-                ],
-              )),
-        );
+      if (original.isMotion &&
+          selected.edit == null &&
+          (!_photoWall ||
+              (widget.bridge.options.allowLivePhoto &&
+                  selected.motionEnabled))) {
+        final proceed = await (_photoWall
+            ? showPhotoWallEditDialog(context)
+            : showDialog<bool>(
+                context: context,
+                builder: (context) => Theme(
+                    data: MediaStyle.theme,
+                    child: AlertDialog(
+                      title: const Text('编辑将关闭动态效果'),
+                      content: const Text('编辑后将使用静态副本，原始动态照片仍会保留。'),
+                      actions: [
+                        TextButton(
+                            onPressed: () => Navigator.pop(context, false),
+                            child: const Text('取消')),
+                        TextButton(
+                            key: const Key('preview-confirm-static-edit'),
+                            onPressed: () => Navigator.pop(context, true),
+                            child: const Text('继续编辑')),
+                      ],
+                    )),
+              ));
         if (!mounted || proceed != true) return;
       }
       final edit = await Navigator.of(context).push<PhotoEditResult>(
@@ -689,6 +714,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
     _stopPlayback();
     final id = _assets[_index].id;
     if (_selection.remove(id) != null) _selectionWasChanged = true;
+    if (_photoWall) _wallThumbnails.remove(id);
     widget.onRemove!(id);
     _notifySelection();
     if (_assets.length == 1) {
@@ -713,15 +739,46 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
     if (index >= 0) _pages.jumpToPage(index);
   }
 
+  void _revealBrowsingThumbnail() {
+    if (!_photoWall || !_allowsSelection) return;
+    final id = _assets[_index].id;
+    if (_wallThumbnails.containsKey(id)) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted ||
+          _assets[_index].id != id ||
+          !_wallThumbnailScroll.hasClients) {
+        return;
+      }
+      final position = _wallThumbnailScroll.position;
+      if (position.pixels < position.maxScrollExtent) {
+        _wallThumbnailScroll.jumpTo(position.maxScrollExtent);
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final selected = _assets[_index];
+    final selectedItems = _selected;
     final selectedIndex =
-        _selected.indexWhere((item) => item.id == selected.id);
+        selectedItems.indexWhere((item) => item.id == selected.id);
+    final previewItems = _photoWall
+        ? _wallThumbnails.values.toList(growable: false)
+        : selectedItems;
+    final previewIndex = _photoWall
+        ? previewItems.indexWhere((item) => item.id == selected.id)
+        : _index;
+    final thumbnails = _photoWall && previewIndex < 0
+        ? [...previewItems, selected]
+        : previewItems;
     final busy = _navigating;
     final reviewingRecording = selected.id == widget.recordedVideoId;
     final singleRecording = reviewingRecording && _assets.length == 1;
-    const chrome = MediaStyle.canvas;
+    final VoidCallback? goBack =
+        busy && (!_cancelRequested || widget.bridge.preparation.isUploading)
+            ? null
+            : () => Navigator.maybePop(context);
+    final chrome = _photoWall ? Colors.black : MediaStyle.canvas;
     final page = PopScope(
       canPop: !busy ||
           (_submitting &&
@@ -739,19 +796,27 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
             surfaceTintColor: Colors.transparent,
             centerTitle: true,
             leading: Center(
-                child: BackButton(
-                    color: Colors.white,
-                    style: singleRecording
-                        ? IconButton.styleFrom(backgroundColor: Colors.black45)
-                        : null,
-                    onPressed: busy &&
-                            (!_cancelRequested ||
-                                widget.bridge.preparation.isUploading)
-                        ? null
-                        : () => Navigator.maybePop(context))),
-            title: singleRecording
+                child: _photoWall
+                    ? IconButton(
+                        tooltip:
+                            MaterialLocalizations.of(context).backButtonTooltip,
+                        icon: const Icon(Icons.arrow_back_ios_new_rounded,
+                            size: 21, color: Colors.white),
+                        onPressed: goBack,
+                      )
+                    : BackButton(
+                        color: Colors.white,
+                        style: singleRecording
+                            ? IconButton.styleFrom(
+                                backgroundColor: Colors.black45)
+                            : null,
+                        onPressed: goBack)),
+            title: singleRecording || previewIndex < 0
                 ? null
-                : Text('${_index + 1} / $_pageCount',
+                : Text(
+                    _photoWall
+                        ? '${previewIndex + 1}/${previewItems.length}'
+                        : '${_index + 1} / $_pageCount',
                     style: const TextStyle(
                         fontSize: 17,
                         fontWeight: FontWeight.w600,
@@ -771,8 +836,12 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                     onPressed: busy || _selectionCheck != null
                         ? null
                         : _toggleSelection,
-                    icon: const MediaGridCheck(checked: false),
-                    selectedIcon: const MediaGridCheck(checked: true),
+                    icon: _photoWall
+                        ? const PhotoWallCheckIcon(selected: false)
+                        : const MediaGridCheck(checked: false),
+                    selectedIcon: _photoWall
+                        ? const PhotoWallCheckIcon(selected: true)
+                        : const MediaGridCheck(checked: true),
                   ),
                 )),
               const SizedBox(width: 8),
@@ -814,6 +883,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                             _details.remove(_assets[index].id);
                             _notice = null;
                           });
+                          _revealBrowsingThumbnail();
                           _loadMoreIfNeeded();
                         },
                         itemBuilder: (context, index) {
@@ -839,40 +909,54 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                             // Merely building the adjacent page must not export
                             // its entire live pair. Inspect when it becomes current.
                             future: _details[item.id],
-                            builder: (context, page) => Semantics(
-                              label: '${item.name}，可双指缩放',
-                              child: Stack(fit: StackFit.expand, children: [
-                                // Mount the native surface behind the cover so it
-                                // can prepare without exposing an empty texture.
-                                if (_inlineAsset?.assetId == item.id)
-                                  _inlinePlayer(item),
-                                Opacity(
-                                  key: ValueKey('cover-${item.id}'),
-                                  opacity: _inlineAsset?.assetId == item.id &&
-                                          _inlineReady
-                                      ? 0
-                                      : 1,
-                                  child: InteractiveViewer(
-                                      transformationController:
-                                          _transforms.putIfAbsent(item.id,
-                                              TransformationController.new),
+                            builder: (context, page) {
+                              final thumbnail = PhotoThumbnail(
+                                selected: item,
+                                media: page.data?.assetId == item.id
+                                    ? page.data
+                                    : null,
+                                fit: BoxFit.contain,
+                                backgroundColor: Colors.black,
+                              );
+                              final transform = _transforms.putIfAbsent(
+                                  item.id, TransformationController.new);
+                              return Semantics(
+                                label: '${item.name}，可双指缩放',
+                                child: Stack(fit: StackFit.expand, children: [
+                                  // Prepare the native player behind the current cover.
+                                  if (_inlineAsset?.assetId == item.id)
+                                    _inlinePlayer(item),
+                                  Opacity(
+                                    key: ValueKey('cover-${item.id}'),
+                                    opacity: _inlineAsset?.assetId == item.id &&
+                                            _inlineReady
+                                        ? 0
+                                        : 1,
+                                    child: InteractiveViewer(
+                                      transformationController: transform,
                                       onInteractionStart: (_) {
                                         if (_playing) _stopPlayback();
                                       },
                                       minScale: 1,
                                       maxScale: 4,
-                                      child: SizedBox.expand(
-                                          child: PhotoThumbnail(
-                                              selected: item,
-                                              media:
-                                                  page.data?.assetId == item.id
-                                                      ? page.data
-                                                      : null,
-                                              fit: BoxFit.contain,
-                                              backgroundColor: Colors.black))),
-                                ),
-                              ]),
-                            ),
+                                      child: SizedBox.expand(child: thumbnail),
+                                    ),
+                                  ),
+                                  if (_photoWall &&
+                                      _canToggleMotion &&
+                                      index == _index &&
+                                      media?.isMotion == true)
+                                    PhotoWallPreviewMotion(
+                                      thumbnail: thumbnail,
+                                      transform: transform,
+                                      enabled: !item.displaysStatic,
+                                      onPressed: busy || item.edit != null
+                                          ? null
+                                          : _toggleMotion,
+                                    ),
+                                ]),
+                              );
+                            },
                           );
                         },
                       ),
@@ -886,7 +970,8 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                         onPressed: busy ? null : () => _playVideo(media!),
                         icon: const Icon(Icons.play_arrow_rounded),
                       )),
-                    if (widget.bridge.options.allowLivePhoto &&
+                    if ((!_photoWall || !_canToggleMotion) &&
+                        widget.bridge.options.allowLivePhoto &&
                         media?.isMotion == true &&
                         (_canToggleMotion || !selected.displaysStatic))
                       Positioned(
@@ -961,9 +1046,10 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                           children: [
                             if (!singleRecording &&
                                 _allowsSelection &&
-                                _selection.isNotEmpty)
-                              _selectedStrip(selected),
-                            if (selected.edit != null)
+                                thumbnails.isNotEmpty)
+                              _thumbnailStrip(
+                                  selected, thumbnails, selectedItems),
+                            if (!_photoWall && selected.edit != null)
                               Padding(
                                   padding: const EdgeInsets.symmetric(
                                       horizontal: 16),
@@ -1065,7 +1151,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                 child: Text(_cancelRequested ? '正在取消…' : '取消准备'),
               ),
             MediaActionBar(
-              confirmLabel: widget.completionLabel,
+              confirmLabel: _completionLabel,
               leading: showProgress && embedded
                   ? CancelPickerConfirmation(
                       onPressed: _cancelRequested ? null : _cancelPreparation)
@@ -1088,12 +1174,21 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
         mainAxisSize: _allowsSelection ? MainAxisSize.min : MainAxisSize.max,
         children: [
           if (_canEdit && !(media?.isVideo ?? selected.isKnownVideo))
-            TextButton.icon(
-                key: const Key('preview-edit'),
-                onPressed: busy ? null : _edit,
-                style: TextButton.styleFrom(foregroundColor: MediaStyle.ink),
-                icon: const Icon(Icons.tune_rounded, size: 20),
-                label: const Text('编辑'))
+            if (_photoWall)
+              TextButton(
+                  key: const Key('preview-edit'),
+                  onPressed: busy || !_canEditCurrent ? null : _edit,
+                  style: TextButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      disabledForegroundColor: Colors.white38),
+                  child: const Text('编辑'))
+            else
+              TextButton.icon(
+                  key: const Key('preview-edit'),
+                  onPressed: busy ? null : _edit,
+                  style: TextButton.styleFrom(foregroundColor: MediaStyle.ink),
+                  icon: const Icon(Icons.tune_rounded, size: 20),
+                  label: const Text('编辑'))
           else if (!reviewingRecording && !_allowsSelection)
             Expanded(child: _assetName(selected)),
           if (_canEdit && !_allowsSelection) const Spacer(),
@@ -1128,31 +1223,42 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       onPressed: busy || _selectionCheck != null || explicitlyEmpty
           ? null
           : _completeSelection,
-      style:
-          _submitting && embedded ? MediaStyle.submitting : MediaStyle.primary,
+      style: _photoWall
+          ? PhotoWallAlbumStyle.uploadColors(MediaStyle.primary.copyWith(
+              shape: const WidgetStatePropertyAll(StadiumBorder()),
+            ))
+          : _submitting && embedded
+              ? MediaStyle.submitting
+              : MediaStyle.primary,
       child: showProgress && !embedded
           ? ListenableBuilder(
               listenable: progress,
               builder: (_, __) =>
                   Text(progress.isActive ? progress.label : '正在准备…'))
-          : MediaConfirmLabel(widget.completionLabel, suffix,
+          : MediaConfirmLabel(_completionLabel, suffix,
               spinning: showProgress && embedded),
     );
   }
 
-  Widget _selectedStrip(SelectedAsset current) {
-    final selected = _selected;
+  Widget _thumbnailStrip(SelectedAsset current, List<SelectedAsset> thumbnails,
+      List<SelectedAsset> selection) {
     return SizedBox(
         height: 80,
         child: ListView.separated(
+          controller: _photoWall ? _wallThumbnailScroll : null,
           scrollDirection: Axis.horizontal,
           padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
-          itemCount: selected.length,
+          itemCount: thumbnails.length,
           separatorBuilder: (_, __) => const SizedBox(width: 10),
           itemBuilder: (context, index) {
-            final item = selected[index];
+            final item = thumbnails[index];
+            final rank = _photoWall
+                ? selection.indexWhere((asset) => asset.id == item.id)
+                : index;
             return Semantics(
-              label: '已选第 ${index + 1} 张，${item.name}',
+              label: rank < 0
+                  ? '未选择，${item.name}'
+                  : '已选第 ${rank + 1} 张，${item.name}',
               button: true,
               child: InkWell(
                 key: ValueKey('preview-thumbnail-${item.id}'),
@@ -1171,7 +1277,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                   child: FutureBuilder<MediaAsset>(
                       // Album thumbnails already exist on iOS/Android. Do not
                       // start full original/video extraction just for this strip.
-                      future: item.entity != null
+                      future: item.entity != null || rank < 0
                           ? _details[item.id]
                           : _inspect(item),
                       builder: (_, snapshot) => Stack(
@@ -1188,6 +1294,11 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                                       bottom: 2,
                                       child: Icon(Icons.motion_photos_on,
                                           size: 16, color: Colors.white))),
+                              if (rank < 0)
+                                ColoredBox(
+                                    key: ValueKey(
+                                        'preview-deselected-${item.id}'),
+                                    color: const Color(0x99808080)),
                             ],
                           )),
                 ),

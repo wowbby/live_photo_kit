@@ -114,35 +114,42 @@ class PhotoEditRecipe {
             .toList(),
       );
 
-  PhotoEditRecipe rotateClockwise() => PhotoEditRecipe(
-        // R * M = M * R^-1: preserve visual clockwise rotation after a mirror.
-        quarterTurns: quarterTurns + (mirrored ? -1 : 1),
-        mirrored: mirrored,
-        cropRatio: cropRatio,
-        crop:
-            Rect.fromLTRB(1 - crop.bottom, crop.left, 1 - crop.top, crop.right),
-        strokes: strokes
-            .map((stroke) => EditStroke(
-                  points: stroke.points
-                      .map((point) => Offset(1 - point.dy, point.dx))
-                      .toList(),
-                  color: stroke.color,
-                  width: stroke.width,
-                ))
-            .toList(),
-        labels: labels
-            .map((label) => EditLabel(
-                  id: label.id,
-                  text: label.text,
-                  center: Offset(1 - label.center.dy, label.center.dx),
-                  color: label.color,
-                  size: label.size,
-                  quarterTurns:
-                      (label.quarterTurns + (label.mirrored ? -1 : 1)) % 4,
-                  mirrored: label.mirrored,
-                ))
-            .toList(),
-      );
+  PhotoEditRecipe rotateClockwise() => _rotate(clockwise: true);
+  PhotoEditRecipe rotateCounterclockwise() => _rotate(clockwise: false);
+
+  PhotoEditRecipe _rotate({required bool clockwise}) {
+    final step = clockwise ? 1 : -1;
+    Offset rotatePoint(Offset point) => clockwise
+        ? Offset(1 - point.dy, point.dx)
+        : Offset(point.dy, 1 - point.dx);
+    return PhotoEditRecipe(
+      // R * M = M * R^-1: keep the turn in displayed coordinates.
+      quarterTurns: quarterTurns + (mirrored ? -step : step),
+      mirrored: mirrored,
+      cropRatio: cropRatio,
+      crop: Rect.fromPoints(
+          rotatePoint(crop.topLeft), rotatePoint(crop.bottomRight)),
+      strokes: strokes
+          .map((stroke) => EditStroke(
+                points: stroke.points.map(rotatePoint).toList(),
+                color: stroke.color,
+                width: stroke.width,
+              ))
+          .toList(),
+      labels: labels
+          .map((label) => EditLabel(
+                id: label.id,
+                text: label.text,
+                center: rotatePoint(label.center),
+                color: label.color,
+                size: label.size,
+                quarterTurns:
+                    (label.quarterTurns + (label.mirrored ? -step : step)) % 4,
+                mirrored: label.mirrored,
+              ))
+          .toList(),
+    );
+  }
 }
 
 /// A separate static PNG. It does not replace or complete the original media.

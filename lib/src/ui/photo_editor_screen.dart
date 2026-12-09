@@ -11,6 +11,7 @@ import '../media/media_bridge.dart';
 import '../media/photo_edit.dart';
 import '../media/photo_editor_service.dart';
 import 'media_style.dart';
+import 'photo_wall_crop_controls.dart';
 
 enum _Tool { crop, draw, text }
 
@@ -58,10 +59,13 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
   bool _draggingCrop = false;
   int _labelSequence = 0;
 
+  bool get _photoWall => widget.bridge.options.photoWallAlbum;
+
   @override
   void initState() {
     super.initState();
-    if (widget.startInCropMode ||
+    if (_photoWall ||
+        widget.startInCropMode ||
         widget.bridge.options.defaultCropRatio != null) {
       _tool = _Tool.crop;
     }
@@ -99,9 +103,14 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
       setState(() {
         _image?.dispose();
         _image = image;
-        final preset = widget.bridge.options.defaultCropRatio;
+        final preset = widget.bridge.options.defaultCropRatio ??
+            (_photoWall ? PhotoCropRatio.portrait : null);
         if (widget.initialEdit == null && preset != null) {
           _recipe = _presetCrop(_recipe, preset);
+        } else if (_photoWall &&
+            _recipe.cropRatio == null &&
+            _recipe.crop == const Rect.fromLTWH(0, 0, 1, 1)) {
+          _recipe = _recipe.copyWith(cropRatio: PhotoCropRatio.original);
         }
       });
     } catch (error) {
@@ -198,7 +207,9 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
   }
 
   void _rotate() {
-    final rotated = _recipe.rotateClockwise();
+    final rotated = _photoWall
+        ? _recipe.rotateCounterclockwise()
+        : _recipe.rotateClockwise();
     final ratio = rotated.cropRatio;
     // Rotate the content while retaining the chosen output ratio.
     _commit(ratio == null || ratio == PhotoCropRatio.original
@@ -331,7 +342,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
       if (_cropHandle == Alignment.center) {
         crop = crop.shift(Offset(delta.dx.clamp(-crop.left, 1 - crop.right),
             delta.dy.clamp(-crop.top, 1 - crop.bottom)));
-      } else if (before.cropRatio != null) {
+      } else if (_photoWall || before.cropRatio != null) {
         crop = _resizeFixedCrop(crop, delta);
       } else {
         final minWidth = math.min(.06, crop.width);
@@ -473,10 +484,13 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
         final gutter = cropping
             ? math.min(24.0, constraints.biggest.shortestSide / 6)
             : 0.0;
+        // The wall image fills the available width. Keep the touch gutter in
+        // any letterboxing so handles can still be grabbed from outside.
+        final margin = _photoWall ? 0.0 : gutter;
         final scale = math.min(
-            (constraints.maxWidth - 2 * gutter) /
+            (constraints.maxWidth - 2 * margin) /
                 (source.width * visible.width),
-            (constraints.maxHeight - 2 * gutter) /
+            (constraints.maxHeight - 2 * margin) /
                 (source.height * visible.height));
         final size = Size(source.width * scale, source.height * scale);
         final crop = Rect.fromLTRB(
@@ -485,8 +499,8 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
             visible.right * size.width,
             visible.bottom * size.height);
         final top = (centerY - crop.height / 2)
-            .clamp(gutter,
-                math.max(gutter, constraints.maxHeight - gutter - crop.height))
+            .clamp(margin,
+                math.max(margin, constraints.maxHeight - margin - crop.height))
             .toDouble();
         final inset = Offset(gutter, gutter);
         Offset imagePoint(Offset local) =>
@@ -557,6 +571,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
                               painter: _CropFramePainter(
                                   imageRect: inset & size,
                                   selection: _recipe.crop,
+                                  photoWall: _photoWall,
                                   gridOpacity: _gridOpacity))),
                   ])),
             ),
@@ -683,7 +698,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
   void _toggleTool(_Tool next) {
     if (_tool == _Tool.crop) _gridOpacity.value = 0;
     if (_tool == next) {
-      setState(() => _tool = null);
+      setState(() => _tool = _photoWall ? _Tool.crop : null);
     } else if (next == _Tool.text && _recipe.labels.isEmpty) {
       _addText();
     } else {
@@ -729,6 +744,55 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
         ),
       );
 
+  Widget _wallTools() {
+    final options = widget.bridge.options;
+    final annotations = options.allowDoodle || options.allowText;
+    final extraTools = annotations
+        ? Wrap(alignment: WrapAlignment.center, children: [
+            if (_tool != _Tool.crop)
+              _toolButton('裁剪', Icons.crop, 'editor-crop',
+                  () => _toggleTool(_Tool.crop)),
+            if (options.allowDoodle)
+              _toolButton('涂鸦', Icons.edit, 'editor-draw',
+                  () => _toggleTool(_Tool.draw),
+                  selected: _tool == _Tool.draw),
+            if (options.allowText)
+              _toolButton('文字', Icons.text_fields, 'editor-text',
+                  () => _toggleTool(_Tool.text),
+                  selected: _tool == _Tool.text),
+            if (_tool != _Tool.crop) ...[
+              IconButton(
+                  key: const Key('editor-undo'),
+                  tooltip: '撤销',
+                  onPressed: _undo.isEmpty ? null : _undoEdit,
+                  icon: const Icon(Icons.undo)),
+              IconButton(
+                  key: const Key('editor-redo'),
+                  tooltip: '重做',
+                  onPressed: _redo.isEmpty ? null : _redoEdit,
+                  icon: const Icon(Icons.redo)),
+            ],
+          ])
+        : null;
+    if (_tool != _Tool.crop) {
+      return Column(mainAxisSize: MainAxisSize.min, children: [
+        _toolOptions(),
+        if (extraTools != null) extraTools,
+      ]);
+    }
+    return PhotoWallCropControls(
+      selectedRatio: _recipe.cropRatio,
+      onRatio: (ratio) {
+        if (_recipe.cropRatio != ratio) _commit(_presetCrop(_recipe, ratio));
+      },
+      mirrored: _recipe.mirrored,
+      onMirror: () => _commit(_recipe.flipHorizontal()),
+      onRotateLeft: _rotate,
+      onUndo: _undo.isEmpty ? null : _undoEdit,
+      extraTools: extraTools,
+    );
+  }
+
   Widget _topBar(double height) => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 8),
         child: SizedBox(
@@ -743,24 +807,41 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
                     padding: const EdgeInsets.symmetric(horizontal: 8)),
                 child: const Text('取消')),
             const Spacer(),
-            IconButton(
-                key: const Key('editor-undo'),
-                tooltip: '撤销',
-                color: Colors.white,
-                disabledColor: Colors.white54,
-                onPressed: _saving || _undo.isEmpty || _gestureStart != null
-                    ? null
-                    : _undoEdit,
-                icon: const Icon(Icons.undo)),
-            IconButton(
-                key: const Key('editor-redo'),
-                tooltip: '重做',
-                color: Colors.white,
-                disabledColor: Colors.white54,
-                onPressed: _saving || _redo.isEmpty || _gestureStart != null
-                    ? null
-                    : _redoEdit,
-                icon: const Icon(Icons.redo)),
+            if (_photoWall)
+              TextButton(
+                  key: const Key('editor-apply'),
+                  style: TextButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      textStyle: const TextStyle(fontSize: 16)),
+                  onPressed: _canApply ? _apply : null,
+                  child: _saving
+                      ? const SizedBox.square(
+                          dimension: 16,
+                          child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              color: Colors.white,
+                              semanticsLabel: '正在保存'))
+                      : const Text('确认'))
+            else ...[
+              IconButton(
+                  key: const Key('editor-undo'),
+                  tooltip: '撤销',
+                  color: Colors.white,
+                  disabledColor: Colors.white54,
+                  onPressed: _saving || _undo.isEmpty || _gestureStart != null
+                      ? null
+                      : _undoEdit,
+                  icon: const Icon(Icons.undo)),
+              IconButton(
+                  key: const Key('editor-redo'),
+                  tooltip: '重做',
+                  color: Colors.white,
+                  disabledColor: Colors.white54,
+                  onPressed: _saving || _redo.isEmpty || _gestureStart != null
+                      ? null
+                      : _redoEdit,
+                  icon: const Icon(Icons.redo)),
+            ],
           ]),
         ),
       );
@@ -771,10 +852,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
           child: TextButton(
             key: const Key('editor-apply'),
-            onPressed:
-                _loading || _saving || _image == null || _gestureStart != null
-                    ? null
-                    : _apply,
+            onPressed: _canApply ? _apply : null,
             style: TextButton.styleFrom(
               foregroundColor: MediaStyle.onAccent,
               minimumSize: const Size(51, 32),
@@ -800,6 +878,9 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
           ),
         ),
       );
+
+  bool get _canApply =>
+      !_loading && !_saving && _image != null && _gestureStart == null;
 
   Widget _workspace(double centerY) => LayoutBuilder(builder: (context, space) {
         return Column(
@@ -834,7 +915,8 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
                   constraints: BoxConstraints(maxHeight: space.maxHeight * .48),
                   child: AbsorbPointer(
                     absorbing: _saving || _gestureStart != null,
-                    child: SingleChildScrollView(child: _toolOptions()),
+                    child: SingleChildScrollView(
+                        child: _photoWall ? _wallTools() : _toolOptions()),
                   ),
                 ),
             ]);
@@ -866,16 +948,18 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
                     children: [
                       _topBar(headerHeight),
                       Expanded(child: _workspace(centerY)),
-                      if (_image != null)
-                        Align(
-                          alignment: Alignment.centerLeft,
-                          child: AbsorbPointer(
-                              absorbing: _saving || _gestureStart != null,
-                              child: _toolRow()),
-                        ),
-                      const Divider(
-                          height: 1, thickness: .5, color: Colors.white24),
-                      _applyButton(),
+                      if (!_photoWall) ...[
+                        if (_image != null)
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: AbsorbPointer(
+                                absorbing: _saving || _gestureStart != null,
+                                child: _toolRow()),
+                          ),
+                        const Divider(
+                            height: 1, thickness: .5, color: Colors.white24),
+                        _applyButton(),
+                      ],
                     ]);
               }),
             ),
@@ -930,10 +1014,12 @@ class _CropFramePainter extends CustomPainter {
   _CropFramePainter(
       {required this.imageRect,
       required this.selection,
+      required this.photoWall,
       required this.gridOpacity})
       : super(repaint: gridOpacity);
   final Rect imageRect;
   final Rect selection;
+  final bool photoWall;
   final Animation<double> gridOpacity;
 
   @override
@@ -949,7 +1035,8 @@ class _CropFramePainter extends CustomPainter {
       ..fillType = PathFillType.evenOdd
       ..addRect(imageRect)
       ..addRect(crop);
-    canvas.drawPath(shade, Paint()..color = Colors.black54);
+    canvas.drawPath(shade,
+        Paint()..color = photoWall ? const Color(0x99000000) : Colors.black54);
 
     final strength = gridOpacity.value;
     if (strength > 0) {
@@ -977,49 +1064,53 @@ class _CropFramePainter extends CustomPainter {
     }
 
     final pen = Paint()..style = PaintingStyle.stroke;
+    if (!photoWall) {
+      canvas.drawRect(
+          crop,
+          pen
+            ..strokeWidth = 2.5
+            ..color = Colors.black87);
+    }
+    final frameColor = photoWall ? Colors.white70 : Colors.white;
     canvas.drawRect(
-        crop,
-        pen
-          ..strokeWidth = 2.5
-          ..color = Colors.black87);
-    canvas.drawRect(
-        crop,
+        photoWall ? crop.deflate(.5) : crop,
         pen
           ..strokeWidth = 1
-          ..color = Colors.white);
-    final outer = crop.inflate(3);
-    final armX = math.min(16.0, outer.width / 4);
-    final armY = math.min(16.0, outer.height / 4);
+          ..color = frameColor);
+    final outer =
+        photoWall ? crop.inflate(3).intersect(imageRect) : crop.inflate(3);
+    final handleLength = photoWall ? 20.0 : 16.0;
+    final armX = math.min(handleLength, outer.width / 4);
+    final armY = math.min(handleLength, outer.height / 4);
+    final midX = photoWall ? math.min(24.0, outer.width / 4) : armX;
+    final midY = photoWall ? math.min(24.0, outer.height / 4) : armY;
     final depth = math.min(4.0, outer.shortestSide / 4);
     final handles = Path();
     for (final y in [outer.top, outer.bottom - depth]) {
-      for (final x in [
-        outer.left,
-        crop.center.dx - armX / 2,
-        outer.right - armX
-      ]) {
-        handles.addRect(Rect.fromLTWH(x, y, armX, depth));
-      }
+      handles
+        ..addRect(Rect.fromLTWH(outer.left, y, armX, depth))
+        ..addRect(Rect.fromLTWH(outer.center.dx - midX / 2, y, midX, depth))
+        ..addRect(Rect.fromLTWH(outer.right - armX, y, armX, depth));
     }
     for (final x in [outer.left, outer.right - depth]) {
-      for (final y in [
-        outer.top,
-        crop.center.dy - armY / 2,
-        outer.bottom - armY
-      ]) {
-        handles.addRect(Rect.fromLTWH(x, y, depth, armY));
-      }
+      handles
+        ..addRect(Rect.fromLTWH(x, outer.top, depth, armY))
+        ..addRect(Rect.fromLTWH(x, outer.center.dy - midY / 2, depth, midY))
+        ..addRect(Rect.fromLTWH(x, outer.bottom - armY, depth, armY));
     }
-    canvas.drawPath(
-        handles,
-        pen
-          ..strokeWidth = 1.5
-          ..color = Colors.black87);
-    canvas.drawPath(handles, Paint()..color = Colors.white);
+    if (!photoWall) {
+      canvas.drawPath(
+          handles,
+          pen
+            ..strokeWidth = 1.5
+            ..color = Colors.black87);
+    }
+    canvas.drawPath(handles, Paint()..color = frameColor);
   }
 
   @override
   bool shouldRepaint(covariant _CropFramePainter old) =>
+      old.photoWall != photoWall ||
       old.imageRect != imageRect ||
       old.selection != selection ||
       old.gridOpacity != gridOpacity;

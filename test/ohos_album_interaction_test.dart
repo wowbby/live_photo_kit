@@ -82,6 +82,7 @@ class _Album {
       bridge: bridge,
       maxAssets: video ? 1 : 3,
       referencesOnly: video,
+      completionLabel: photoWallAlbum ? '上传' : '完成',
       minDurationSeconds: duration == null ? null : 1,
       maxDurationSeconds: duration == null ? null : 10,
       initialSelection: const [],
@@ -123,6 +124,70 @@ void main() {
     await album.emit(tester, 'browserChanged', {'inPreview': false});
     expect(find.textContaining('上传'), findsOneWidget);
     expect(find.byKey(const Key('album-edit')), findsNothing);
+  });
+
+  testWidgets(
+      'photo wall Done closes the system browser until a manual list upload',
+      (tester) async {
+    const media = MethodChannel('live_photo_kit/media');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(media,
+        (call) async => call.method == 'wallAlbumPermission' ? false : null);
+    addTearDown(() => messenger.setMockMethodCallHandler(media, null));
+    final album = _Album();
+    final attempts = <List<SelectedAsset>>[];
+    final pending = Completer<void>();
+    await album.open(tester, photoWallAlbum: true, grantCurrent: true,
+        confirm: (items) async {
+      attempts.add(List.of(items));
+      final progress = album.bridge.preparation..begin(1, uploading: true);
+      try {
+        await progress.waitForRead(pending.future);
+      } finally {
+        progress.finish();
+      }
+    });
+    await album.emit(tester, 'selectionChanged', {'uris': <String>[]});
+    await album.emit(tester, 'browserChanged',
+        {'inPreview': true, 'uri': other, 'browserMotion': true});
+    expect(find.text('完成'), findsOneWidget);
+    await tester.tap(find.byKey(const Key('album-complete')));
+    await album.emit(tester, 'browserChanged', {'inPreview': false});
+    await tester.pumpAndSettle();
+    expect(album.calls.where((c) => c.method == 'authorizeCurrent'), isEmpty);
+    expect(attempts, isEmpty);
+    expect(
+        tester
+            .widget<FilledButton>(find.byKey(const Key('album-confirm')))
+            .onPressed,
+        isNull);
+    await album.emit(tester, 'selectionChanged', {
+      'uris': [other]
+    });
+    await album.emit(tester, 'browserChanged',
+        {'inPreview': true, 'uri': other, 'browserMotion': true});
+    await tester.tap(find.byKey(const Key('browser-motion-toggle')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('album-complete')));
+    await tester.pump();
+    expect(attempts, isEmpty);
+    expect(album.calls.where((c) => c.method == 'exitPreview'), hasLength(2));
+    await album.emit(tester, 'browserChanged', {'inPreview': false});
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('选择图片'), findsOneWidget);
+    expect(attempts, isEmpty);
+    expect(find.byKey(const Key('picker-upload-overlay')), findsNothing);
+    await tester.tap(find.text('上传（1）'));
+    await tester.pump();
+    await tester.pump();
+    expect(find.byKey(const Key('picker-upload-overlay')), findsOneWidget);
+    await tester.tap(find.text('取消上传'));
+    await tester.pumpAndSettle();
+    pending.complete();
+    expect(attempts.single.single.id, other);
+    expect(attempts.single.single.motionEnabled, isFalse);
+    expect(find.text('上传（1）'), findsOneWidget);
   });
 
   testWidgets(

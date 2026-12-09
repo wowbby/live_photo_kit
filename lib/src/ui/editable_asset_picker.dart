@@ -295,12 +295,14 @@ class EditableAssetPickerDelegate
                 },
           onEdited: _remember,
           onSelectionChanged: _syncSelection,
-          onComplete: onConfirm,
-          onConfirmed: (selection) {
-            confirmedSelection = List.of(selection);
-            if (!previewContext.mounted) return;
-            Navigator.of(previewContext).pop(_syncSelection(selection));
-          },
+          onComplete: _photoWall ? null : onConfirm,
+          onConfirmed: _photoWall
+              ? null
+              : (selection) {
+                  confirmedSelection = List.of(selection);
+                  if (!previewContext.mounted) return;
+                  Navigator.of(previewContext).pop(_syncSelection(selection));
+                },
         ),
       );
       final result = await Future.any(

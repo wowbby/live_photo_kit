@@ -85,7 +85,7 @@ Optional H5 settings for a single visit:
 | Option | Values and behavior |
 | --- | --- |
 | `maxUploadSizeMB` | Positive finite JSON number, including fractions. One MB is 1,048,576 bytes. The limit applies to the sum of the final delivery files, including both parts of each retained live photo. Equality is allowed. Omit for unlimited upload size. An oversized selection stays open for revision before requesting ESS credentials. |
-| `defaultCropRatio` | One of `original`, `1x1`, `4x3`, `3x4`, `16x9`. Opens the editor at this ratio for a new edit. Omit to retain the normal editor entry. After selecting a ratio, drag inside to move the crop, or drag any edge or corner to resize proportionally. |
+| `defaultCropRatio` | One of `original`, `1x1`, `4x3`, `3x4`, `16x9`. A new photo-wall edit starts at this ratio, defaulting to 3:4. Reopening an edit restores its saved framing. Tap the 3:4 or 4:3 label or its icon to switch ratios. Drag inside the crop to move it, or drag an edge or corner to resize proportionally. The rightmost button undoes one edit and is disabled when the history is empty. |
 | `allowDoodle`, `allowText` | Independent JSON booleans, both default to `false`. Enable the drawing or text button for this visit. Editing must be enabled for the buttons to appear. |
 
 Flutter callers can enable the same tools with `PhotoPickerOptions(allowDoodle: true, allowText: true)`. Use `PhotoCropRatio` for `PhotoPickerOptions.defaultCropRatio`.
@@ -134,8 +134,10 @@ photo in the picker or switching off motion there delivers the confirmed still.
 ]}
 ```
 
-A still item contains `kind: "still"`, `imageUrl`, and `imageObjectId`. With `handleH5Call`, the
-album or preview stays open after confirmation. A centered overlay shows “正在上传…” while the
+A still item contains `kind: "still"`, `imageUrl`, and `imageObjectId`. In the photo-wall image
+picker, “完成” returns from preview to the album with the current selection. Tapping “上传”
+in the album starts the upload. With `handleH5Call`, the page that starts the upload
+shows a centered “正在上传…” overlay while the
 files are prepared and uploaded. Multiple selections show completed media
 items, counting a live photo after both files succeed. A single video shows
 the percentage written and reaches 100% when ESS confirms success. The host

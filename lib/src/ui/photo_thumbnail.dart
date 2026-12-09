@@ -71,21 +71,30 @@ class PhotoThumbnail extends StatelessWidget {
   static Future<void> precachePreviewCover(BuildContext context, String path) =>
       precacheImage(_previewCover(path), context, onError: (_, __) {});
 
+  String? get _coverPath =>
+      selected.displayedCopy?.path ??
+      selected.capture?.stillPath ??
+      selected.previewPath ??
+      media?.stillPath;
+
+  ImageProvider? imageProvider(BoxConstraints constraints, double pixelRatio) {
+    final path = _coverPath;
+    if (path != null && path.isNotEmpty) {
+      return _fileProvider(path, constraints, pixelRatio);
+    }
+    final entity = selected.entity;
+    return entity == null
+        ? null
+        : AssetEntityImageProvider(entity,
+            isOriginal: false, thumbnailSize: const ThumbnailSize.square(600));
+  }
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
         builder: (context, constraints) {
-          final path = selected.displayedCopy?.path ??
-              selected.capture?.stillPath ??
-              selected.previewPath ??
-              media?.stillPath;
-          final ImageProvider? provider = path != null && path.isNotEmpty
-              ? _fileProvider(
-                  path, constraints, MediaQuery.devicePixelRatioOf(context))
-              : selected.entity != null
-                  ? AssetEntityImageProvider(selected.entity!,
-                      isOriginal: false,
-                      thumbnailSize: const ThumbnailSize.square(600))
-                  : null;
+          final path = _coverPath;
+          final provider = imageProvider(
+              constraints, MediaQuery.devicePixelRatioOf(context));
           // The grid has already decoded this image. Its key differs from the
           // larger preview request, so gaplessPlayback alone cannot cover the
           // first frame of a newly mounted preview. Reuse only cached pixels;

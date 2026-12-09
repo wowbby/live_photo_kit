@@ -38,26 +38,31 @@ class PhotoWallSelectionMark extends StatelessWidget {
                   alignment: Alignment.bottomRight,
                   child: Padding(
                     padding: const EdgeInsets.only(right: 6, bottom: 6),
-                    child: Container(
-                      width: 20,
-                      height: 20,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: selected
-                            ? PhotoWallAlbumStyle.accent
-                            : const Color(0x38000000),
-                        border: selected
-                            ? null
-                            : Border.all(color: const Color(0xccffffff)),
-                      ),
-                      child: selected
-                          ? const CustomPaint(painter: _PhotoWallCheckPainter())
-                          : null,
-                    ),
+                    child: PhotoWallCheckIcon(selected: selected),
                   ),
                 ),
               ),
             )),
+      );
+}
+
+class PhotoWallCheckIcon extends StatelessWidget {
+  const PhotoWallCheckIcon({super.key, required this.selected});
+  final bool selected;
+
+  @override
+  Widget build(BuildContext context) => Container(
+        width: 20,
+        height: 20,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color:
+              selected ? PhotoWallAlbumStyle.accent : const Color(0x38000000),
+          border: selected ? null : Border.all(color: const Color(0xccffffff)),
+        ),
+        child: selected
+            ? const CustomPaint(painter: _PhotoWallCheckPainter())
+            : null,
       );
 }
 
@@ -97,15 +102,24 @@ class PhotoWallLiveMark extends StatelessWidget {
           alignment: Alignment.topLeft,
           child: Padding(
             padding: EdgeInsets.only(left: 6, top: 6),
-            child:
-                CustomPaint(size: Size.square(24), painter: _LiveMarkPainter()),
+            child: PhotoWallLiveIcon(),
           ),
         ),
       );
 }
 
+class PhotoWallLiveIcon extends StatelessWidget {
+  const PhotoWallLiveIcon({super.key, this.enabled = true, this.size = 24});
+  final bool enabled;
+  final double size;
+  @override
+  Widget build(BuildContext context) =>
+      CustomPaint(size: Size.square(size), painter: _LiveMarkPainter(enabled));
+}
+
 class _LiveMarkPainter extends CustomPainter {
-  const _LiveMarkPainter();
+  const _LiveMarkPainter(this.enabled);
+  final bool enabled;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -126,8 +140,15 @@ class _LiveMarkPainter extends CustomPainter {
     for (var i = 0; i < 31; i++) {
       canvas.drawArc(outer, -math.pi / 2 + i * step, step / 2, false, paint);
     }
+    if (!enabled) {
+      paint.strokeWidth = 4 * scale;
+      paint.strokeCap = StrokeCap.round;
+      final offset = Offset(16 * scale, 16 * scale);
+      canvas.drawLine(center - offset, center + offset, paint);
+    }
   }
 
   @override
-  bool shouldRepaint(_LiveMarkPainter oldDelegate) => false;
+  bool shouldRepaint(_LiveMarkPainter oldDelegate) =>
+      oldDelegate.enabled != enabled;
 }
