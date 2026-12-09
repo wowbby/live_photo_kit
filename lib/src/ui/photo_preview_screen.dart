@@ -679,6 +679,10 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       if (edit.sourceAssetId != selected.id) {
         throw StateError('编辑副本与原照片不匹配，请重新编辑。');
       }
+      if (_photoWall) {
+        await PhotoThumbnail.precachePreviewCover(context, edit.path);
+        if (!mounted) return;
+      }
       final sourceIndex =
           _assets.indexWhere((asset) => asset.id == selected.id);
       if (sourceIndex < 0) return;

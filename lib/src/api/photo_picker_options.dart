@@ -28,6 +28,7 @@ class PhotoPickerOptions {
       this.currentAlbumImages = false,
       this.currentIOSAlbumMedia = false,
       this.embeddedInHostRoute = false,
+      this.onAlbumWillClose,
       this.showOriginalChoice = false,
       this.requireCropOnConfirm = false,
       this.requireStillCropOnConfirm = false,
@@ -48,6 +49,10 @@ class PhotoPickerOptions {
 
   /// The surrounding host already supplies the initial album page transition.
   final bool embeddedInHostRoute;
+
+  /// Lets an embedded photo-wall host retain the last album frame for its own
+  /// exit transition. Invoked only on a terminal back or successful confirmation.
+  final Future<void> Function()? onAlbumWillClose;
 
   /// Offer editing controls in the picker and capture preview.
   final bool allowEditing;

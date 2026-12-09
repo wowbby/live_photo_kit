@@ -77,16 +77,51 @@ class PhotoThumbnail extends StatelessWidget {
       selected.previewPath ??
       media?.stillPath;
 
+  Size? get coverSize {
+    final edited = selected.displayedCopy;
+    if (edited != null) {
+      return edited.width > 0 && edited.height > 0
+          ? Size(edited.width.toDouble(), edited.height.toDouble())
+          : null;
+    }
+    final albumSize = selected.entity?.orientatedSize;
+    if (albumSize != null && !albumSize.isEmpty) return albumSize;
+    final metadata = (selected.capture ?? media)?.metadata;
+    final width = metadata?['width'] ?? metadata?['pixelWidth'];
+    final height = metadata?['height'] ?? metadata?['pixelHeight'];
+    if (width is num &&
+        height is num &&
+        width.isFinite &&
+        height.isFinite &&
+        width > 0 &&
+        height > 0) {
+      return Size(width.toDouble(), height.toDouble());
+    }
+    return null;
+  }
+
+  static AssetEntityImageProvider _albumPreview(AssetEntity entity) =>
+      AssetEntityImageProvider(entity,
+          isOriginal: false, thumbnailSize: const ThumbnailSize.square(600));
+
+  /// Starts the same fit-sized read used by the preview during the route push.
+  Future<void> warmPreview(BuildContext context) async {
+    final path = _coverPath;
+    if (path != null && path.isNotEmpty) {
+      await precachePreviewCover(context, path);
+    } else if (selected.entity != null) {
+      await precacheImage(_albumPreview(selected.entity!), context,
+          onError: (_, __) {});
+    }
+  }
+
   ImageProvider? imageProvider(BoxConstraints constraints, double pixelRatio) {
     final path = _coverPath;
     if (path != null && path.isNotEmpty) {
       return _fileProvider(path, constraints, pixelRatio);
     }
     final entity = selected.entity;
-    return entity == null
-        ? null
-        : AssetEntityImageProvider(entity,
-            isOriginal: false, thumbnailSize: const ThumbnailSize.square(600));
+    return entity == null ? null : _albumPreview(entity);
   }
 
   @override
@@ -95,54 +130,73 @@ class PhotoThumbnail extends StatelessWidget {
           final path = _coverPath;
           final provider = imageProvider(
               constraints, MediaQuery.devicePixelRatioOf(context));
-          // The grid has already decoded this image. Its key differs from the
-          // larger preview request, so gaplessPlayback alone cannot cover the
-          // first frame of a newly mounted preview. Reuse only cached pixels;
-          // never start another album request or show an original over an edit.
-          final fileCover = path == null ? null : _previewCover(path);
-          final prepared = fileCover != null &&
-              PaintingBinding.instance.imageCache.containsKey(fileCover);
-          final albumCover = prepared
-              ? fileCover
-              : constraints.hasBoundedWidth &&
-                      constraints.hasBoundedHeight &&
-                      selected.displayedCopy == null
-                  ? _cachedAlbumCover()
-                  : null;
-          Widget pendingCover() => Image(
-                image: albumCover!,
+          ImageProvider? fitCover;
+          IosAlbumThumbnail? gridCover;
+          final cache = PaintingBinding.instance.imageCache;
+          final smallFile = path == null ? null : _previewCover(path);
+          if (smallFile != null && cache.containsKey(smallFile)) {
+            fitCover = smallFile;
+          }
+          final entity = selected.entity;
+          if (entity != null &&
+              selected.displayedCopy == null &&
+              constraints.hasBoundedWidth &&
+              constraints.hasBoundedHeight) {
+            final preview = _albumPreview(entity);
+            if (fitCover == null &&
+                preview != provider &&
+                cache.containsKey(preview)) {
+              fitCover = preview;
+            }
+            fitCover ??= _cachedFitThumbnail(entity);
+            gridCover = IosAlbumThumbnail.cachedCover(entity);
+          }
+          Widget placeholder({bool failed = false}) {
+            Widget empty() => failed ? _fallback() : const SizedBox.shrink();
+            Widget gridFrame() {
+              if (gridCover == null) return empty();
+              final image = Image(
+                  image: gridCover,
+                  fit: fit,
+                  errorBuilder: (_, __, ___) => _fallback());
+              if (fit != BoxFit.contain) return image;
+              final size = coverSize;
+              if (size == null) return empty();
+              // Regular thumbnails contain the full frame. Older hosts and
+              // panoramas may supply only a centre crop; contain it inside
+              // the real frame so its content stays at the same scale.
+              final frame =
+                  applyBoxFit(BoxFit.contain, size, constraints.biggest)
+                      .destination;
+              return Center(
+                  child: SizedBox.fromSize(size: frame, child: image));
+            }
+
+            if (fitCover == null) return gridFrame();
+            return Image(
+                image: fitCover,
                 fit: fit,
-                errorBuilder: (_, __, ___) => _fallback(),
-              );
+                frameBuilder: (_, image, frame, __) =>
+                    frame == null ? gridFrame() : image,
+                errorBuilder: (_, __, ___) => gridFrame());
+          }
+
           return ColoredBox(
             color: backgroundColor,
             child: provider == null
                 ? _fallback()
-                : Image(
-                    // Keep a decoded album cover during recognition/file
-                    // decode, but never carry it into another selected photo.
-                    key: ValueKey(selected.id),
-                    image: provider,
-                    gaplessPlayback: true,
+                : _CoverImage(
+                    key: ValueKey((selected.id, selected.displayedCopy?.path)),
+                    provider: provider,
                     fit: fit,
-                    frameBuilder: (_, child, frame, __) =>
-                        frame == null && albumCover != null
-                            ? Stack(
-                                fit: StackFit.expand,
-                                children: [pendingCover(), child])
-                            : child,
-                    errorBuilder: (_, __, ___) =>
-                        albumCover != null ? pendingCover() : _fallback(),
+                    placeholder: placeholder,
+                    onError: () => placeholder(failed: true),
                   ),
           );
         },
       );
 
-  ImageProvider? _cachedAlbumCover() {
-    final entity = selected.entity;
-    if (entity == null) return null;
-    final current = IosAlbumThumbnail.cachedCover(entity);
-    if (current != null) return current;
+  ImageProvider? _cachedFitThumbnail(AssetEntity entity) {
     for (final size in [
       for (final edge in albumGridPixelEdges.reversed)
         ThumbnailSize.square(edge),
@@ -182,6 +236,37 @@ class PhotoThumbnail extends StatelessWidget {
                 textAlign: TextAlign.center,
                 style: TextStyle(color: MediaStyle.muted, fontSize: 12))
             : const Icon(Icons.photo_outlined, color: Colors.white38, size: 36),
+      );
+}
+
+/// Keep the previously painted full frame during an upgrade of the same asset.
+class _CoverImage extends StatefulWidget {
+  const _CoverImage(
+      {super.key,
+      required this.provider,
+      required this.fit,
+      required this.placeholder,
+      required this.onError});
+  final ImageProvider provider;
+  final BoxFit fit;
+  final Widget Function() placeholder, onError;
+  @override
+  State<_CoverImage> createState() => _CoverImageState();
+}
+
+class _CoverImageState extends State<_CoverImage> {
+  bool _hasFrame = false;
+
+  @override
+  Widget build(BuildContext context) => Image(
+        image: widget.provider,
+        fit: widget.fit,
+        gaplessPlayback: true,
+        frameBuilder: (_, image, frame, __) {
+          if (frame != null) _hasFrame = true;
+          return _hasFrame ? image : widget.placeholder();
+        },
+        errorBuilder: (_, __, ___) => widget.onError(),
       );
 }
 

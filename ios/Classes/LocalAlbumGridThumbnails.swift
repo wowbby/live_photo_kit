@@ -9,14 +9,16 @@ final class LocalAlbumGridThumbnails {
         let clientID: Int?
         let assetID: String
         let pixels: Int
+        let fitPixels: Int?
         let completion: (Data?) -> Void
         var imageRequest = PHInvalidImageRequestID
         var waitingForPhoto = false
         var encoding: Operation?
 
-        init(assetID: String, pixels: Int, clientID: Int?, completion: @escaping (Data?) -> Void) {
+        init(assetID: String, pixels: Int, fitPixels: Int?, clientID: Int?, completion: @escaping (Data?) -> Void) {
             self.assetID = assetID
             self.pixels = pixels
+            self.fitPixels = fitPixels
             self.clientID = clientID
             self.completion = completion
         }
@@ -42,13 +44,14 @@ final class LocalAlbumGridThumbnails {
     private var preferRecent = false
     private var disposed = false
 
-    func read(assetID: String, pixels: Int, clientID: Int? = nil, completion: @escaping (Data?) -> Void) {
+    func read(assetID: String, pixels: Int, fitPixels: Int? = nil, clientID: Int? = nil, completion: @escaping (Data?) -> Void) {
         guard !disposed, !assetID.isEmpty, (1...768).contains(pixels) else {
             completion(nil)
             return
         }
         if let clientID { cancel(clientID: clientID) }
-        let request = Request(assetID: assetID, pixels: pixels, clientID: clientID, completion: completion)
+        let fitEdge = fitPixels.flatMap { (pixels...min(3 * pixels, 2048)).contains($0) ? $0 : nil }
+        let request = Request(assetID: assetID, pixels: pixels, fitPixels: fitEdge, clientID: clientID, completion: completion)
         requests[request.token] = request
         if let clientID { clients[clientID] = request.token }
         waiting.append(request)
@@ -131,8 +134,10 @@ final class LocalAlbumGridThumbnails {
         options.resizeMode = .exact
         options.isNetworkAccessAllowed = false
         request.waitingForPhoto = true
-        let size = CGSize(width: request.pixels, height: request.pixels)
-        request.imageRequest = manager.requestImage(for: asset, targetSize: size, contentMode: .aspectFill,
+        let edge = request.fitPixels ?? request.pixels
+        let size = CGSize(width: edge, height: edge)
+        let mode: PHImageContentMode = request.fitPixels == nil ? .aspectFill : .aspectFit
+        request.imageRequest = manager.requestImage(for: asset, targetSize: size, contentMode: mode,
                                                     options: options) { [weak self, weak request] image, info in
             DispatchQueue.main.async {
                 guard let self, let request, self.requests[request.token] != nil, request.waitingForPhoto else { return }

@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:live_photo_kit/src/media/media_asset.dart';
 import 'package:live_photo_kit/src/media/media_bridge.dart';
+import 'package:live_photo_kit/src/ui/ios_album_thumbnail.dart';
 import 'package:live_photo_kit/src/ui/photo_thumbnail.dart';
 import 'package:photo_manager/photo_manager.dart';
 import 'package:wechat_assets_picker/wechat_assets_picker.dart'
@@ -77,7 +78,8 @@ Future<ui.Image?> _rendered(WidgetTester tester) async {
   }
 }
 
-Future<List<int>> _centerPixel(WidgetTester tester, {String? evidence}) async {
+Future<List<int>> _centerPixel(WidgetTester tester,
+    {String? evidence, double x = .5, double y = .5}) async {
   final boundary = tester
       .renderObject<RenderRepaintBoundary>(find.byKey(const Key('pixels')));
   final image = await boundary.toImage();
@@ -90,7 +92,9 @@ Future<List<int>> _centerPixel(WidgetTester tester, {String? evidence}) async {
     final encoded = await image.toByteData(format: ui.ImageByteFormat.png);
     await file.writeAsBytes(encoded!.buffer.asUint8List());
   }
-  final offset = (image.height ~/ 2 * image.width + image.width ~/ 2) * 4;
+  final offset =
+      ((image.height * y).floor() * image.width + (image.width * x).floor()) *
+          4;
   final result = bytes!.buffer.asUint8List().sublist(offset, offset + 4);
   image.dispose();
   return result;
@@ -121,6 +125,148 @@ void main() {
         full.bytes.complete(await _png(const Color(0xff0000ff)));
         await tester.pumpWidget(const SizedBox());
       }, createFile: (_) => current);
+    });
+  });
+
+  for (final dimensions in [(128, 32), (32, 128), (0, 0)]) {
+    testWidgets(
+        'iOS square grid never fills a $dimensions preview while loading',
+        (tester) async {
+      await tester.runAsync(() async {
+        final (width, height) = dimensions;
+        final entity = AssetEntity(
+            id: 'ios-$dimensions',
+            typeInt: 1,
+            width: width,
+            height: height,
+            title: 'photo.jpg');
+        const native = MethodChannel('live_photo_kit/media');
+        final square = await _png(const Color(0xffff0000));
+        tester.binding.defaultBinaryMessenger
+            .setMockMethodCallHandler(native, (call) async => square);
+        addTearDown(() => tester.binding.defaultBinaryMessenger
+            .setMockMethodCallHandler(native, null));
+        await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+        await precacheImage(
+            IosAlbumThumbnail(entity, const ThumbnailSize.square(256)),
+            tester.element(find.byType(SizedBox).first));
+        final file = _DelayedFile('/ios-fit-cover.png');
+        await IOOverrides.runZoned(() async {
+          await tester.pumpWidget(_photo(entity.id, file.path, entity: entity));
+          await tester.pump();
+          final x = height > width ? .1 : .5;
+          final y = height > width ? .5 : .1;
+          expect(await _centerPixel(tester, x: x, y: y), [0, 0, 0, 255],
+              reason: 'No square pixels may enter the final letterbox');
+          expect(await _centerPixel(tester),
+              width == 0 ? [0, 0, 0, 255] : [255, 0, 0, 255],
+              reason:
+                  'Borrow only a known central crop until a full frame exists');
+          file.bytes.complete(await _png(const Color(0xff0000ff),
+              width: width == 0 ? 128 : width,
+              height: height == 0 ? 32 : height));
+          expect(await _rendered(tester), isNotNull);
+          expect(await _centerPixel(tester, x: x, y: y), [0, 0, 0, 255]);
+          expect(await _centerPixel(tester), [0, 0, 255, 255]);
+          await tester.pumpWidget(const SizedBox());
+        }, createFile: (_) => file);
+      });
+    });
+  }
+
+  testWidgets(
+      'one local Photos read paints the landscape grid and both preview edges',
+      (tester) async {
+    await tester.runAsync(() async {
+      final entity = AssetEntity(
+          id: 'full-grid',
+          typeInt: 1,
+          width: 1280,
+          height: 720,
+          title: 'landscape.jpg');
+      final fit = await _png(const Color(0xff00ff00), width: 512, height: 288);
+      const channel = MethodChannel('live_photo_kit/media');
+      final reads = <MethodCall>[];
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        reads.add(call);
+        return fit;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      final context = tester.element(find.byType(SizedBox).first);
+      await precacheImage(
+          IosAlbumThumbnail(entity, const ThumbnailSize.square(256)), context);
+      expect(reads.single.arguments['pixelSize'], 256);
+      expect(reads.single.arguments['fitPixelSize'], 456);
+      final file = _DelayedFile('/full-grid-photo.png');
+      await IOOverrides.runZoned(() async {
+        await tester.pumpWidget(_photo(entity.id, file.path, entity: entity));
+        expect(await _centerPixel(tester, x: .02), [0, 255, 0, 255]);
+        expect(await _centerPixel(tester, x: .98), [0, 255, 0, 255]);
+        expect(await _centerPixel(tester, y: .1), [0, 0, 0, 255]);
+        expect(reads, hasLength(1));
+        file.bytes.complete(fit);
+        expect(await _rendered(tester), isNotNull);
+        expect(await _centerPixel(tester, x: .02), [0, 255, 0, 255]);
+        expect(await _centerPixel(tester, x: .98), [0, 255, 0, 255]);
+        expect(await _centerPixel(tester, y: .1), [0, 0, 0, 255]);
+        await tester.pumpWidget(const SizedBox());
+      }, createFile: (_) => file);
+    });
+  });
+
+  testWidgets('recognition keeps the fitted frame above a cached square crop',
+      (tester) async {
+    await tester.runAsync(() async {
+      final entity = AssetEntity(
+          id: 'landscape-live',
+          typeInt: 1,
+          width: 128,
+          height: 32,
+          title: 'landscape.jpg');
+      final square = await _png(const Color(0xffff0000));
+      final fit = await _png(const Color(0xff00ff00), width: 128, height: 32);
+      const native = MethodChannel('live_photo_kit/media');
+      const photos = MethodChannel('com.fluttercandies/photo_manager');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      var thumbnailRequests = 0;
+      messenger.setMockMethodCallHandler(native, (_) async => square);
+      messenger.setMockMethodCallHandler(photos, (call) async {
+        if (call.method == 'getThumb') {
+          thumbnailRequests++;
+          return fit;
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(native, null);
+        messenger.setMockMethodCallHandler(photos, null);
+      });
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      final context = tester.element(find.byType(SizedBox).first);
+      await precacheImage(
+          IosAlbumThumbnail(entity, const ThumbnailSize.square(256)), context);
+      await PhotoThumbnail(
+              selected:
+                  SelectedAsset(id: entity.id, name: 'live', entity: entity))
+          .warmPreview(context);
+      final file = _DelayedFile('/landscape-live.png');
+      await IOOverrides.runZoned(() async {
+        // A fast inspection can already supply its file on the first build.
+        await tester.pumpWidget(_photo(entity.id, file.path, entity: entity));
+        expect(await _centerPixel(tester, x: .1), [0, 255, 0, 255],
+            reason: 'The fitted thumbnail already contains both side edges');
+        expect(await _centerPixel(tester, y: .1), [0, 0, 0, 255]);
+        await tester.pumpWidget(_photo(entity.id, null, entity: entity));
+        await tester.pumpWidget(_photo(entity.id, file.path, entity: entity));
+        expect(await _centerPixel(tester, x: .1), [0, 255, 0, 255]);
+        expect(await _centerPixel(tester, y: .1), [0, 0, 0, 255]);
+        expect(thumbnailRequests, 1);
+        file.bytes.complete(fit);
+        expect(await _rendered(tester), isNotNull);
+        await tester.pumpWidget(const SizedBox());
+      }, createFile: (_) => file);
     });
   });
 

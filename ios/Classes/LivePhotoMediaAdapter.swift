@@ -168,7 +168,8 @@ final class LivePhotoMediaAdapter {
             guard let id = args["assetId"] as? String, let pixels = args["pixelSize"] as? Int else {
                 result(nil); return
             }
-            gridThumbnails.read(assetID: id, pixels: pixels, clientID: args["requestId"] as? Int) { data in
+            gridThumbnails.read(assetID: id, pixels: pixels, fitPixels: args["fitPixelSize"] as? Int,
+                                clientID: args["requestId"] as? Int) { data in
                 result(data.map { FlutterStandardTypedData(bytes: $0) })
             }
         case "cancelLocalAlbumGridThumbnail":

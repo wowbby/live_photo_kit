@@ -43,12 +43,12 @@ enum LocalAlbumGridThumbnailTests {
         let reader = LocalAlbumGridThumbnails()
         // Enqueue all cells before awaiting any single callback. The PhotoKit
         // fetch result is unordered; each callback must match its own asset.
-        func wave(_ sequence: [Int], size: Int) async throws -> [[Int]] {
+        func wave(_ sequence: [Int], size: Int, fit: Int? = nil) async throws -> [[Int]] {
             let results: [Int: Data] = await withCheckedContinuation { resume in
                 var results: [Int: Data] = [:]
                 var remaining = sequence.count
                 for (position, source) in sequence.enumerated() {
-                    reader.read(assetID: ids[source], pixels: size, clientID: position) { bytes in
+                    reader.read(assetID: ids[source], pixels: size, fitPixels: fit, clientID: position) { bytes in
                         if let bytes { results[position] = bytes }
                         remaining -= 1
                         if remaining == 0 { resume.resume(returning: results) }
@@ -61,12 +61,19 @@ enum LocalAlbumGridThumbnailTests {
                 }
                 try check(bytes.starts(with: [0xff, 0xd8]), "JPEG format")
                 try check(isRed(photo) == (source == 0), "callback asset identity")
-                try check(min(cg.width, cg.height) >= size && max(cg.width,cg.height) <= size + 1, "exact square \(cg.width)x\(cg.height)")
+                if let fit {
+                    let expected = source == 0 ? [fit, size] : [size, fit]
+                    try check(abs(cg.width - expected[0]) <= 1 && abs(cg.height - expected[1]) <= 1,
+                              "fit by short edge, actual \(cg.width)x\(cg.height), expected \(expected)")
+                } else {
+                    try check(min(cg.width, cg.height) >= size && max(cg.width,cg.height) <= size + 1, "exact square \(cg.width)x\(cg.height)")
+                }
                 return [cg.width, cg.height]
             }
         }
         let first = try await wave((0..<20).map { $0 % 2 }, size: 320)
         let later = try await wave([1, 0, 1, 1], size: 512)
+        let fit = try await wave([0, 1], size: 320, fit: 569)
         let missing: Data? = await withCheckedContinuation { resume in
             reader.read(assetID: UUID().uuidString + "/L0/001", pixels: 320) { resume.resume(returning: $0) }
         }
@@ -89,7 +96,7 @@ enum LocalAlbumGridThumbnailTests {
         try await Task.sleep(nanoseconds: 30_000_000)
         try check(disposed == 16 && cancelled == 100, "late callbacks after disposal")
         return ["firstVisibleCells": first.count, "firstPixels": first.first ?? [],
-                "laterCells": later.count, "laterPixels": later.first ?? [],
+                "laterCells": later.count, "laterPixels": later.first ?? [], "fitPixels": fit,
                 "cancelled": cancelled, "disposed": disposed, "missingFallsBack": true]
     }
 }

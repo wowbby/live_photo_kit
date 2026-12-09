@@ -4,14 +4,31 @@ import 'package:flutter/widgets.dart';
 /// The host may push a dialog over that route while preparation is pending.
 class PickerRouteCompletion<T> {
   ModalRoute<dynamic>? _pendingRoute;
-  T? _pendingResult;
+  VoidCallback? _pending;
 
-  void finish(ModalRoute<dynamic> route, T result) {
+  void finish(ModalRoute<dynamic> route, T result,
+      {Future<void> Function()? beforePop}) {
+    void pop() => _whenCurrent(route, () => route.navigator!.pop(result));
+    if (beforePop == null) {
+      pop();
+      return;
+    }
+    _whenCurrent(route, () async {
+      try {
+        await beforePop().timeout(const Duration(milliseconds: 500));
+      } catch (_) {
+        // A missing transition frame must never consume the picker result.
+      }
+      pop();
+    });
+  }
+
+  void _whenCurrent(ModalRoute<dynamic> route, VoidCallback action) {
     if (route.isCurrent) {
-      route.navigator!.pop(result);
+      action();
     } else if (route.isActive) {
       _pendingRoute = route;
-      _pendingResult = result;
+      _pending = action;
     }
   }
 
@@ -22,10 +39,10 @@ class PickerRouteCompletion<T> {
     WidgetsBinding.instance.addPostFrameCallback((_) {
       final route = _pendingRoute;
       if (route == null || !route.isCurrent) return;
-      final result = _pendingResult;
+      final action = _pending;
       _pendingRoute = null;
-      _pendingResult = null;
-      route.navigator!.pop(result);
+      _pending = null;
+      action?.call();
     });
   }
 }

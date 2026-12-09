@@ -18,6 +18,7 @@ import 'src/media/media_file_extension.dart';
 
 export 'src/ess/ess_preview_transport.dart'
     show EssUploadUrlRequester, EssPreviewTicketRequestTransient;
+export 'src/ui/photo_wall_album_style.dart' show PhotoWallAlbumPlaceholder;
 
 class EssPreviewUploader {
   EssPreviewUploader({
@@ -52,9 +53,11 @@ class EssPreviewUploader {
   Future<Map<String, Object?>> handleH5Call(
       BuildContext context, Map<String, dynamic> arguments,
       {bool embeddedInHostRoute = false,
+      Future<void> Function()? onAlbumWillClose,
       WidgetBuilder? uploadIndicatorBuilder}) async {
     final options = parseEssPickerOptions(arguments,
         embeddedInHostRoute: embeddedInHostRoute,
+        onAlbumWillClose: onAlbumWillClose,
         uploadIndicatorBuilder: uploadIndicatorBuilder);
     final maxUploadSizeMB = arguments['maxUploadSizeMB'];
     if (options == null ||

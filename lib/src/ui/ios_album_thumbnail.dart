@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
@@ -8,8 +9,8 @@ import 'package:wechat_assets_picker/wechat_assets_picker.dart';
 
 import 'album_grid_size.dart';
 
-/// A square cover for a mounted Photos grid cell. Unlike the SDK's fit
-/// thumbnail it may crop the original, so it must have a distinct cache key.
+/// Preview and grid share one Photos thumbnail. A panorama may need a centre
+/// crop to keep the grid sharp without decoding thousands of extra pixels.
 class IosAlbumThumbnail extends ImageProvider<IosAlbumThumbnail> {
   const IosAlbumThumbnail(this.entity, this.size);
   static const _media = MethodChannel('live_photo_kit/media');
@@ -18,6 +19,14 @@ class IosAlbumThumbnail extends ImageProvider<IosAlbumThumbnail> {
 
   final AssetEntity entity;
   final ThumbnailSize size;
+
+  int? get _fitPixelSize {
+    final width = entity.width, height = entity.height;
+    if (width <= 0 || height <= 0 || width == height) return null;
+    final longEdge =
+        (size.width * math.max(width, height) / math.min(width, height)).ceil();
+    return longEdge <= math.min(3 * size.width, 2048) ? longEdge : null;
+  }
 
   void retain() {
     (_mountedReads[this] ??= _MountedRead()).cells++;
@@ -88,10 +97,12 @@ class IosAlbumThumbnail extends ImageProvider<IosAlbumThumbnail> {
     try {
       Uint8List? data;
       try {
-        data = await _media.invokeMethod<Uint8List>(
-            'readLocalAlbumGridThumbnail', {
+        final fitPixels = _fitPixelSize;
+        data = await _media
+            .invokeMethod<Uint8List>('readLocalAlbumGridThumbnail', {
           'assetId': entity.id,
           'pixelSize': size.width,
+          if (fitPixels != null) 'fitPixelSize': fitPixels,
           'requestId': requestId
         });
       } on MissingPluginException {
@@ -119,10 +130,12 @@ class IosAlbumThumbnail extends ImageProvider<IosAlbumThumbnail> {
 
   Future<Uint8List?> _photosThumbnail(
       StreamController<ImageChunkEvent> chunks, _MountedRead? read) async {
+    final fitPixels = _fitPixelSize;
     final option = ThumbnailOption.ios(
-        size: size,
+        size: fitPixels == null ? size : ThumbnailSize.square(fitPixels),
         resizeMode: ResizeMode.exact,
-        resizeContentMode: ResizeContentMode.fill,
+        resizeContentMode:
+            fitPixels == null ? ResizeContentMode.fill : ResizeContentMode.fit,
         deliveryMode: DeliveryMode.highQualityFormat);
     final local = await entity.isLocallyAvailable();
     if (read?.cancelled == true) throw const _CancelledThumbnail();

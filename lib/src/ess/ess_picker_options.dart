@@ -4,6 +4,7 @@ import '../api/photo_picker_options.dart';
 
 PhotoPickerOptions? parseEssPickerOptions(Map<String, dynamic> arguments,
     {required bool embeddedInHostRoute,
+    Future<void> Function()? onAlbumWillClose,
     WidgetBuilder? uploadIndicatorBuilder}) {
   final maxCount = arguments['maxCount'] ?? 9;
   final types = arguments['mediaTypes'] ?? ['photo', 'video'];
@@ -50,6 +51,7 @@ PhotoPickerOptions? parseEssPickerOptions(Map<String, dynamic> arguments,
       maxCount: maxCount.toInt(),
       albumMode: mode,
       photoWallAlbum: mode == PhotoMediaMode.photoOnly,
+      onAlbumWillClose: onAlbumWillClose,
       defaultCropRatio: defaultRatio,
       allowLivePhoto: allowLivePhoto,
       allowDoodle: allowDoodle,

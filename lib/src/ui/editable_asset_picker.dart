@@ -20,19 +20,6 @@ import 'media_style.dart';
 import 'photo_wall_album_style.dart';
 import 'photo_wall_grid_marks.dart';
 
-final _photoWallTheme = ThemeData(
-  useMaterial3: true,
-  colorScheme: ColorScheme.fromSeed(seedColor: PhotoWallAlbumStyle.accent),
-  primaryColor: Colors.white,
-  scaffoldBackgroundColor: PhotoWallAlbumStyle.background,
-  canvasColor: PhotoWallAlbumStyle.background,
-  appBarTheme: const AppBarTheme(
-    backgroundColor: PhotoWallAlbumStyle.background,
-    foregroundColor: Colors.black87,
-    systemOverlayStyle: SystemUiOverlayStyle.dark,
-  ),
-);
-
 /// Keeps edits local to this picker visit. Only the final result leaves it.
 class EditableAssetPickerDelegate
     extends DefaultAssetPickerBuilderDelegate<DefaultAssetPickerProvider>
@@ -56,7 +43,7 @@ class EditableAssetPickerDelegate
           gridCount:
               bridge.options.photoWallAlbum ? PhotoWallAlbumStyle.columns : 4,
           pickerTheme: bridge.options.photoWallAlbum
-              ? _photoWallTheme
+              ? PhotoWallAlbumStyle.theme
               : MediaStyle.theme,
           shouldRevertGrid: bridge.options.embeddedInHostRoute &&
                   defaultTargetPlatform == TargetPlatform.android
@@ -78,7 +65,7 @@ class EditableAssetPickerDelegate
 
   @override
   Color get thumbnailPlaceholderColor => _photoWall
-      ? PhotoWallAlbumStyle.background
+      ? PhotoWallAlbumStyle.thumbnailPlaceholder
       : super.thumbnailPlaceholderColor;
 
   @override
@@ -126,7 +113,24 @@ class EditableAssetPickerDelegate
 
   final String completionLabel;
   final Future<void> Function(List<SelectedAsset>)? onConfirm;
-  final _completion = PickerRouteCompletion<List<AssetEntity>>();
+  final _completion = PickerRouteCompletion<List<AssetEntity>?>();
+  Future<void> Function()? get _beforeAlbumPop =>
+      _photoWall && bridge.options.embeddedInHostRoute
+          ? bridge.options.onAlbumWillClose
+          : null;
+
+  bool get _canLeaveAlbum =>
+      (!_completing ||
+          (bridge.preparation.isCancelled &&
+              !bridge.preparation.isUploading)) &&
+      !_capturing;
+
+  void _finishAlbum(ModalRoute<dynamic> route, List<AssetEntity>? result) {
+    _markClosing();
+    if (_beforeAlbumPop != null) _revision.value++;
+    _completion.finish(route, result, beforePop: _beforeAlbumPop);
+  }
+
   bool _completing = false;
   bool get _canComplete =>
       _selection.isNotEmpty ||
@@ -258,6 +262,9 @@ class EditableAssetPickerDelegate
     // Start the current read in the tap handler, overlapping route construction.
     // The preview joins the same future; this observer only consumes early errors.
     final current = candidates[initialIndex];
+    if (_photoWall) {
+      unawaited(PhotoThumbnail(selected: current).warmPreview(context));
+    }
     final initialInspection = bridge.inspect(current.id,
         refresh: bridge.preloadsCurrentAlbumImages && current.capture == null);
     initialInspection.ignore();
@@ -309,8 +316,7 @@ class EditableAssetPickerDelegate
           [Navigator.of(context).push(previewRoute), previewRoute.completed]);
       // Back returns to the album; only the explicit Complete action commits.
       if (!_disposed && !_closing && result != null) {
-        _markClosing();
-        _completion.finish(albumRoute, result);
+        _finishAlbum(albumRoute, result);
       }
     } finally {
       if (!_disposed) {
@@ -340,8 +346,7 @@ class EditableAssetPickerDelegate
       await onConfirm?.call(selection);
       confirmedSelection = List.of(selection);
       if (!_disposed && !_closing) {
-        _markClosing();
-        _completion.finish(albumRoute, _syncSelection(selection));
+        _finishAlbum(albumRoute, _syncSelection(selection));
       }
     } on PhotoPreparationCancelled {
       // The current selection remains available for retry.
@@ -370,16 +375,15 @@ class EditableAssetPickerDelegate
     return AnimatedBuilder(
       animation: Listenable.merge([_revision, bridge.preparation]),
       builder: (context, _) => PopScope(
-        canPop: (!_completing ||
-                (bridge.preparation.isCancelled &&
-                    !bridge.preparation.isUploading)) &&
-            !_capturing,
+        canPop: _canLeaveAlbum && _beforeAlbumPop == null,
         onPopInvokedWithResult: (didPop, _) {
           if (didPop) {
             if (_completing && !_closing) {
               bridge.preparation.cancelUploadOnRemoval();
             }
             _markClosing();
+          } else if (_beforeAlbumPop != null && _canLeaveAlbum && !_closing) {
+            _finishAlbum(ModalRoute.of(context)!, null);
           }
         },
         child: UploadConfirmationLayer(
@@ -389,7 +393,8 @@ class EditableAssetPickerDelegate
           onCancel: bridge.preparation.cancel,
           child: Stack(children: [
             AbsorbPointer(
-              absorbing: (_completing && !embeddedAlbum) ||
+              absorbing: _closing ||
+                  (_completing && !embeddedAlbum) ||
                   _capturing ||
                   _checkingVideo,
               child: super.build(context),
@@ -471,8 +476,7 @@ class EditableAssetPickerDelegate
                             _photoWall ? Colors.black54 : MediaStyle.muted,
                         minimumSize: const Size(48, 48),
                         padding: const EdgeInsets.symmetric(horizontal: 8),
-                        textStyle: const TextStyle(
-                            fontSize: 17, fontWeight: FontWeight.w600)),
+                        textStyle: PhotoWallAlbumStyle.titleStyle),
                     child: Row(mainAxisSize: MainAxisSize.min, children: [
                       Flexible(
                           child: Text(title,
@@ -534,6 +538,29 @@ class EditableAssetPickerDelegate
 
   @override
   Widget loadingIndicator(BuildContext context) {
+    if (_photoWall && !provider.isAssetsEmpty) {
+      // The SDK can mount the real grid and toolbar before its asynchronous
+      // album count arrives. In that case it calls us *inside* the padded grid.
+      final insideGrid = provider.hasAssetsToDisplay;
+      final side = insideGrid ? 0.0 : PhotoWallAlbumStyle.gridInset;
+      final apple = isAppleOS(context);
+      final safe = MediaQuery.paddingOf(context);
+      final grid = Padding(
+        padding: EdgeInsets.fromLTRB(
+          side,
+          apple
+              ? safe.top + (appBarPreferredSize?.height ?? kToolbarHeight)
+              : 0,
+          side,
+          insideGrid && apple ? safe.bottom + bottomSectionHeight : 0,
+        ),
+        child:
+            PhotoWallLoadingGrid(assetCount: provider.currentPath?.assetCount),
+      );
+      return insideGrid
+          ? grid
+          : Column(children: [Expanded(child: grid), bottomActionBar(context)]);
+    }
     if (!provider.isAssetsEmpty ||
         provider.hasAssetsToDisplay ||
         (!_photoWall &&
@@ -613,7 +640,7 @@ class EditableAssetPickerDelegate
               child: Text(_error!,
                   style: TextStyle(
                       color: _photoWall
-                          ? _photoWallTheme.colorScheme.error
+                          ? PhotoWallAlbumStyle.theme.colorScheme.error
                           : MediaStyle.warning)),
             ),
           if (isPermissionLimited) accessLimitedBottomTip(context),
@@ -849,11 +876,6 @@ class EditableAssetPickerDelegate
       AssetEntity asset,
       Widget child,
       List<SpecialItemFinalized> specialItemsFinalized) {
-    final tile = _photoWall
-        ? ClipRRect(
-            borderRadius: BorderRadius.circular(PhotoWallAlbumStyle.tileRadius),
-            child: child)
-        : child;
     return ValueListenableBuilder<bool>(
       valueListenable: isSwitchingPath,
       builder: (context, switching, _) => AnimatedBuilder(
@@ -869,12 +891,20 @@ class EditableAssetPickerDelegate
               '${asset.type == AssetType.video ? '视频' : '照片'} ${assetGridItemSemanticIndex(index, specialItemsFinalized)}，${assetFor(asset).name}',
           onTapHint: asset.type == AssetType.video ? '预览视频' : '预览照片',
           onTap: () => viewAsset(context, index, asset),
-          child: assetFor(asset).displaysStatic
-              ? tile
-              : groupAlbumCell(asset, tile),
+          child: _albumCell(asset, child),
         ),
       ),
     );
+  }
+
+  Widget _albumCell(AssetEntity asset, Widget child) {
+    final cell =
+        assetFor(asset).displaysStatic ? child : groupAlbumCell(asset, child);
+    return _photoWall
+        ? ClipRRect(
+            borderRadius: BorderRadius.circular(PhotoWallAlbumStyle.tileRadius),
+            child: ColoredBox(color: thumbnailPlaceholderColor, child: cell))
+        : cell;
   }
 
   Future<void>? _validateSelection(SelectedAsset asset,
@@ -966,8 +996,7 @@ class EditableAssetPickerDelegate
         return;
       }
       confirmedSelection = List.of(selection);
-      _markClosing();
-      _completion.finish(albumRoute, _syncSelection(selection));
+      _finishAlbum(albumRoute, _syncSelection(selection));
     } catch (error) {
       if (!_disposed) _error = describeMediaError(error);
     } finally {

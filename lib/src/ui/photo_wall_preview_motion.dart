@@ -46,9 +46,19 @@ class _PhotoWallPreviewMotionState extends State<PhotoWallPreviewMotion> {
     if (_provider == provider) return;
     _provider = provider;
     _stream?.removeListener(_listener);
-    _decodedSize = null;
     _stream = provider?.resolve(createLocalImageConfiguration(context));
     _stream?.addListener(_listener);
+  }
+
+  @override
+  void didUpdateWidget(PhotoWallPreviewMotion oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final previous = oldWidget.thumbnail.selected;
+    final current = widget.thumbnail.selected;
+    if (previous.id != current.id ||
+        previous.displayedCopy?.path != current.displayedCopy?.path) {
+      _decodedSize = null;
+    }
   }
 
   @override
@@ -95,12 +105,7 @@ class _PhotoWallPreviewMotionState extends State<PhotoWallPreviewMotion> {
       final viewport = bounds.biggest;
       _resolve(widget.thumbnail
           .imageProvider(bounds, MediaQuery.devicePixelRatioOf(context)));
-      final asset = widget.thumbnail.selected;
-      final edited = asset.displayedCopy;
-      final imageSize = _decodedSize ??
-          (edited == null
-              ? asset.entity?.orientatedSize
-              : Size(edited.width.toDouble(), edited.height.toDouble()));
+      final imageSize = _decodedSize ?? widget.thumbnail.coverSize;
       final coverSize = imageSize == null || imageSize.isEmpty
           ? viewport
           : applyBoxFit(BoxFit.contain, imageSize, viewport).destination;
