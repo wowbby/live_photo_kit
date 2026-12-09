@@ -17,12 +17,16 @@ import 'media_style.dart';
 mixin EmbeddedAlbumGridPresentation
     on DefaultAssetPickerBuilderDelegate<DefaultAssetPickerProvider> {
   bool get embeddedAlbum;
+  Color get thumbnailPlaceholderColor => MediaStyle.surface;
   bool _presented = false, _shownFirstFrames = false;
   bool get _groupLocalFrames =>
       embeddedAlbum && defaultTargetPlatform == TargetPlatform.iOS;
 
   Widget groupAlbumCell(AssetEntity asset, Widget child) => _groupLocalFrames
-      ? AlbumFirstCell(key: ValueKey('first-cell-${asset.id}'), child: child)
+      ? AlbumFirstCell(
+          key: ValueKey('first-cell-${asset.id}'),
+          placeholderColor: thumbnailPlaceholderColor,
+          child: child)
       : child;
 
   @override
@@ -63,7 +67,7 @@ mixin EmbeddedAlbumGridPresentation
     }
     final progressBuilder = original.progressBuilder;
     return ColoredBox(
-      color: MediaStyle.surface,
+      color: thumbnailPlaceholderColor,
       child: LayoutBuilder(builder: (context, bounds) {
         final size = albumGridThumbnailSize(
             bounds.maxWidth, MediaQuery.devicePixelRatioOf(context));

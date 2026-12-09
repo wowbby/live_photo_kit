@@ -169,6 +169,7 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     const videos = mode === 'videoOnly' || mode === 'photoAndVideo';
     const types = photoAccessHelper.PhotoViewMIMETypes;
     this.options.MIMEType = images ? (videos ? types.IMAGE_VIDEO_TYPE : types.IMAGE_TYPE) : types.VIDEO_TYPE;
+    const wallAlbum = mode === 'photoOnly' && parameters.get('photoWallAlbum') === true;
     this.albumOptions.filterType = this.options.MIMEType;
     this.albumOptions.themeColorMode = PickerColorMode.DARK;
     this.options.maxSelectNumber = maximum;
@@ -179,13 +180,14 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     this.options.preselectedUris = uris.slice();
     this.options.isRepeatSelectSupported = false;
     this.options.isPhotoTakingSupported = false;
-    this.options.checkBoxColor = MEDIA_ACCENT;
+    this.options.checkBoxColor = wallAlbum ? parameters.get('photoWallAccent') as string : MEDIA_ACCENT;
+    if (wallAlbum) this.options.gridMargin = { left: 12, right: 12 };
     this.options.checkboxTextColor = '#FFFFFFFF';
     this.options.photoBrowserBackgroundColorMode = PickerColorMode.DARK;
     // Older pickers choose their own foreground; keep their matching background.
     if (deviceInfo.sdkApiVersion >= 20) {
-      this.options.uiComponentColorMode = PickerColorMode.DARK;
-      this.options.backgroundColor = '#FF111516';
+      this.options.uiComponentColorMode = wallAlbum ? PickerColorMode.LIGHT : PickerColorMode.DARK;
+      this.options.backgroundColor = wallAlbum ? parameters.get('photoWallBackground') as string : '#FF111516';
     }
     if (deviceInfo.sdkApiVersion >= 19) {
       const mimeTypes: string[] = images ? [types.IMAGE_TYPE, types.MOVING_PHOTO_IMAGE_TYPE] : [];
@@ -211,7 +213,8 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
       }
     }
     if (deviceInfo.sdkApiVersion >= 23) {
-      if (typeof requestId === 'string') {
+      if (wallAlbum || typeof requestId === 'string') {
+        // On the HOP-AL00 photo wall the spacious grid has four columns.
         this.options.gridPinchMode = { defaultGridLevel: photoAccessHelper.GridLevel.SPACIOUS };
       }
       this.options.globalMovingPhotoState = parameters.get('allowLivePhoto') === false

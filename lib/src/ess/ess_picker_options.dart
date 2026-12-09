@@ -49,6 +49,7 @@ PhotoPickerOptions? parseEssPickerOptions(Map<String, dynamic> arguments,
   return PhotoPickerOptions(
       maxCount: maxCount.toInt(),
       albumMode: mode,
+      photoWallAlbum: mode == PhotoMediaMode.photoOnly,
       defaultCropRatio: defaultRatio,
       allowLivePhoto: allowLivePhoto,
       allowDoodle: allowDoodle,

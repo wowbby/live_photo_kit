@@ -9,6 +9,8 @@ import '../media/media_bridge.dart';
 import '../api/photo_picker_options.dart';
 import 'photo_preview_screen.dart';
 import 'photo_thumbnail.dart';
+import 'photo_wall_album_style.dart';
+import 'ohos_photo_wall_grid.dart';
 import 'picker_route_completion.dart';
 import '../media/photo_preparation.dart';
 import 'captured_photo_strip.dart';
@@ -82,6 +84,143 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   bool _changingMotion = false;
   String? _notice;
 
+  bool get _isWallAlbum =>
+      widget.bridge.options.photoWallAlbum &&
+      widget.bridge.options.albumMode == PhotoMediaMode.photoOnly &&
+      !widget.referencesOnly;
+  bool? _directWall;
+  bool _checkingAccess = false;
+  String _wallAlbumId = '';
+  Future<void> _wallSelections = Future.value();
+  int _pendingSelections = 0;
+
+  Future<void> _checkWallAccess({bool request = false}) async {
+    if (_checkingAccess || !_isWallAlbum || _closing) return;
+    _checkingAccess = true;
+    bool granted = false;
+    try {
+      granted = await ohosWallChannel.invokeMethod<bool>(
+              'wallAlbumPermission', {'request': request}) ??
+          false;
+    } on PlatformException {
+      // Limited gallery access still works through the system picker.
+    } on MissingPluginException {
+      // Older hosts can keep using their embedded picker.
+    } finally {
+      _checkingAccess = false;
+    }
+    if (!mounted || _closing || _directWall == granted) return;
+    if (_directWall == true && !granted) _closeWallLibrary();
+    setState(() {
+      _directWall = granted;
+      _ready = granted;
+      _albumName = '最近项目';
+      _wallAlbumId = '';
+    });
+    _updatePreloads();
+  }
+
+  void _closeWallLibrary() =>
+      ohosWallChannel.invokeMethod<void>('wallAlbumClose').ignore();
+
+  void _wallReadError(Object error) {
+    if (error is PlatformException && error.code == 'permission_denied') {
+      unawaited(_checkWallAccess());
+    }
+  }
+
+  Future<void> _authorizeWall(SelectedAsset asset) async {
+    if (asset.capture != null) return;
+    try {
+      final granted =
+          await ohosWallChannel.invokeMethod<bool>('wallAlbumAuthorize', {
+        'id': asset.id,
+        'maxAssets': widget.maxAssets,
+        if (widget.selectionRequestId != null)
+          'requestId': widget.selectionRequestId,
+      });
+      if (granted != true) {
+        throw PlatformException(
+            code: 'permission_denied', message: '未能读取这张照片，请重新选择。');
+      }
+    } catch (error) {
+      _wallReadError(error);
+      rethrow;
+    }
+  }
+
+  void _toggleWall(String id) {
+    if (!_ready || _closing || _viewing || _completing || _directWall != true) {
+      return;
+    }
+    setState(() => _pendingSelections++);
+    _wallSelections = _wallSelections
+        .then<void>((_) async {
+          if (!mounted || _closing || _directWall != true) return;
+          if (_ids.contains(id)) {
+            _setSelection(_ids.where((v) => v != id).toList());
+            return;
+          }
+          if (_ids.length >= widget.maxAssets && widget.maxAssets != 1) {
+            setState(() => _notice = '最多选择 ${widget.maxAssets} 张照片。');
+            return;
+          }
+          await _authorizeWall(_asset(id));
+          if (mounted && !_closing && _directWall == true) {
+            _setSelection([if (widget.maxAssets != 1) ..._ids, id]);
+          }
+        })
+        .catchError(_showError)
+        .whenComplete(() {
+          if (mounted) setState(() => _pendingSelections--);
+        });
+  }
+
+  Future<void> _chooseWallAlbum() async {
+    if (_choosingAlbum || _closing) return;
+    setState(() => _choosingAlbum = true);
+    try {
+      final albums =
+          await ohosWallChannel.invokeListMethod<Map>('wallAlbums') ?? const [];
+      if (!mounted || _closing || _directWall != true) return;
+      final available = <String, String>{
+        '': '最近项目',
+        for (final a in albums) a['id'] as String: a['name'] as String,
+      };
+      final next = await showModalBottomSheet<String>(
+          context: context,
+          backgroundColor: Colors.white,
+          builder: (sheet) => SafeArea(
+                  child: ListView(shrinkWrap: true, children: [
+                for (final entry in available.entries)
+                  ListTile(
+                      title: Text(entry.value,
+                          style: const TextStyle(color: Colors.black87)),
+                      selected: entry.key == _wallAlbumId,
+                      onTap: () => Navigator.pop(sheet, entry.key)),
+              ])));
+      if (mounted && next != null) {
+        setState(() {
+          _wallAlbumId = next;
+          _albumName = available[next]!;
+        });
+      }
+    } catch (error) {
+      _wallReadError(error);
+      _showError(error);
+    } finally {
+      if (mounted) setState(() => _choosingAlbum = false);
+    }
+  }
+
+  Future<void> _confirmWallItems(List<SelectedAsset> selected) async {
+    for (final item in selected) {
+      await _authorizeWall(item);
+      if (!mounted || _closing) throw const PhotoPreparationCancelled();
+    }
+    await widget.onConfirm?.call(selected);
+  }
+
   SelectedAsset? get _browserMotionAsset {
     final uri = _currentUri;
     if (uri == null ||
@@ -117,6 +256,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    if (_isWallAlbum) unawaited(_checkWallAccess(request: true));
     widget.bridge.preparation.addListener(_preparationChanged);
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
@@ -153,6 +293,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     _foreground = state == AppLifecycleState.resumed;
+    if (_foreground && _directWall == true) unawaited(_checkWallAccess());
     _updatePreloads();
     _scheduleViewport();
   }
@@ -229,6 +370,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
 
   @override
   void dispose() {
+    if (_directWall == true) _closeWallLibrary();
     widget.bridge.preloadSelection(const []);
     widget.bridge.preparation.removeListener(_preparationChanged);
     if (_completing && !_closing) {
@@ -493,7 +635,10 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
     };
   }
 
-  Future<void> _preview({bool edit = false, String? focusId}) async {
+  Future<void> _preview(
+      {bool edit = false,
+      String? focusId,
+      List<String>? albumCandidates}) async {
     if (!_ready ||
         _closing ||
         _viewing ||
@@ -504,9 +649,13 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
       return;
     }
     if (_inNativePreview && edit && !_ids.contains(_currentUri)) return;
-    final candidates = List<SelectedAsset>.of(_selection);
-    if (focusId != null && !_ids.contains(focusId)) {
-      candidates.add(_versions[focusId]!);
+    final direct = _directWall == true;
+    final albumId = _wallAlbumId;
+    final candidates = albumCandidates == null
+        ? List<SelectedAsset>.of(_selection)
+        : albumCandidates.map(_asset).toList();
+    if (focusId != null && !candidates.any((item) => item.id == focusId)) {
+      candidates.add(_asset(focusId));
     }
     final current = focusId ?? (_inNativePreview ? _currentUri : _ids.first);
     var index = candidates.indexWhere((asset) => asset.id == current);
@@ -539,6 +688,10 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
         }
       }
       final first = candidates[index < 0 ? 0 : index];
+      if (direct) {
+        await _authorizeWall(first);
+        if (!mounted || _closing || !_foreground) return;
+      }
       final media = await widget.bridge.inspect(first.id);
       if (!mounted || _closing || !_foreground) return;
       final path = first.displayedCopy?.path ??
@@ -559,6 +712,14 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
             initialIndex: index < 0 ? 0 : index,
             initialInspection: SynchronousFuture(media),
             initialSelection: _selection,
+            beforeInspect: direct ? _authorizeWall : null,
+            validateSelection:
+                direct ? (asset, _) => _authorizeWall(asset) : null,
+            loadMore: direct && albumCandidates != null
+                ? (loaded) async => (await readWallPhotos(albumId, loaded))
+                    .map((p) => _asset(p.id))
+                    .toList()
+                : null,
             maxSelection: widget.maxAssets,
             editOnEntry: edit,
             onEdited: (asset) => _versions[asset.id] = asset,
@@ -568,7 +729,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
               }
               _ids = selection.map((asset) => asset.id).toList();
             },
-            onComplete: widget.onConfirm,
+            onComplete: direct ? _confirmWallItems : widget.onConfirm,
             onConfirmed: (selection) {
               if (previewContext.mounted) {
                 Navigator.of(previewContext).pop(selection);
@@ -686,7 +847,11 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
         }
       }
       await _updateViewport();
-      await widget.onConfirm?.call(selected);
+      if (_directWall == true) {
+        await _confirmWallItems(selected);
+      } else {
+        await widget.onConfirm?.call(selected);
+      }
       if (mounted && !_closing) {
         _markClosing();
         _completion.finish(albumRoute, selected);
@@ -733,6 +898,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   }
 
   Future<void> _setAlbumChooser(bool visible) async {
+    if (_directWall == true) return _chooseWallAlbum();
     try {
       await _channel
           ?.invokeMethod<void>('setAlbumChooser', {'visible': visible});
@@ -754,14 +920,24 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   Widget build(BuildContext context) {
     _completion.observe(context);
     _scheduleViewport();
-    final available =
-        _ready && !_viewing && !_capturing && !_completing && !_changingMotion;
+    final available = _pendingSelections == 0 &&
+        _ready &&
+        !_viewing &&
+        !_capturing &&
+        !_completing &&
+        !_changingMotion;
     final enabled = available && !_checkingVideo && _ids.isNotEmpty;
     final current = _unselectedCurrent;
     final editCandidates =
         _selection.where((a) => !_inNativePreview || a.id == _currentUri);
     final canEdit = enabled && editCandidates.any((a) => _videoType(a) != true);
     final motion = _browserMotionAsset;
+    final wallAlbum = _isWallAlbum;
+    final wallGrid = wallAlbum &&
+        !_inNativePreview &&
+        (!_choosingAlbum || _directWall == true);
+    final background =
+        wallGrid ? PhotoWallAlbumStyle.background : MediaStyle.canvas;
     final page = Theme(
         data: MediaStyle.theme,
         child: PopScope(
@@ -783,10 +959,11 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
             }
           },
           child: Scaffold(
-            backgroundColor: MediaStyle.canvas,
+            backgroundColor: background,
             appBar: AppBar(
-              backgroundColor: MediaStyle.canvas,
-              foregroundColor: Colors.white,
+              backgroundColor: background,
+              foregroundColor: wallGrid ? Colors.black87 : Colors.white,
+              systemOverlayStyle: wallGrid ? SystemUiOverlayStyle.dark : null,
               centerTitle: true,
               title: _inNativePreview
                   ? Text(widget.bridge.options.albumMode ==
@@ -800,14 +977,23 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                       onPressed: available
                           ? () => _setAlbumChooser(!_choosingAlbum)
                           : null,
-                      style: _buttonStyle,
+                      style: wallGrid
+                          ? _buttonStyle.copyWith(
+                              foregroundColor:
+                                  const WidgetStatePropertyAll(Colors.black87))
+                          : _buttonStyle,
                       child: Row(mainAxisSize: MainAxisSize.min, children: [
                         Flexible(
-                            child: Text(_albumName,
-                                maxLines: 1, overflow: TextOverflow.ellipsis)),
-                        Icon(_choosingAlbum
-                            ? Icons.arrow_drop_up
-                            : Icons.arrow_drop_down),
+                            child: Text(
+                                wallGrid && _albumName == '最近项目'
+                                    ? '选择图片'
+                                    : _albumName,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis)),
+                        if (_directWall != true)
+                          Icon(_choosingAlbum
+                              ? Icons.arrow_drop_up
+                              : Icons.arrow_drop_down),
                       ])),
               actions: [
                 if (motion != null)
@@ -826,7 +1012,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                     ),
                   ),
               ],
-              leading: _inNativePreview || _choosingAlbum
+              leading: wallGrid || _inNativePreview || _choosingAlbum
                   ? BackButton(onPressed: _back)
                   : CloseButton(onPressed: _back),
             ),
@@ -834,36 +1020,66 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
               top: false,
               child: Column(children: [
                 Expanded(
-                  child: OhosView(
-                    key: _gridKey,
-                    viewType: 'live_photo_kit/photo_picker',
-                    creationParams: {
-                      if (widget.selectionRequestId != null)
-                        'selectionRequestId': widget.selectionRequestId,
-                      if (widget.selectionRequestId != null &&
-                          !widget.referencesOnly)
-                        'editableAlbum': true,
-                      'maxAssets': widget.maxAssets,
-                      if (widget.minDurationSeconds != null)
-                        'minVideoSeconds': widget.minDurationSeconds!,
-                      if (widget.maxDurationSeconds != null)
-                        'maxVideoSeconds': widget.maxDurationSeconds!,
-                      'albumMode': widget.bridge.options.albumMode.name,
-                      'allowLivePhoto': widget.bridge.options.allowLivePhoto,
-                      if (widget.bridge.options.maxVideoBytes != null)
-                        'maxVideoBytes': widget.bridge.options.maxVideoBytes,
-                      if (widget.bridge.options.maxVideoDuration != null)
-                        'maxVideoDurationMs': widget
-                            .bridge.options.maxVideoDuration!.inMilliseconds,
-                      'selectedUris': widget.initialSelection
-                          .where((asset) => asset.capture == null)
-                          .map((asset) => asset.id)
-                          .toSet()
-                          .toList(),
-                    },
-                    creationParamsCodec: const StandardMessageCodec(),
-                    onPlatformViewCreated: _created,
-                  ),
+                  child: wallAlbum && _directWall == null
+                      ? const Center(child: CircularProgressIndicator())
+                      : _directWall == true
+                          ? OhosPhotoWallGrid(
+                              key: ValueKey(_wallAlbumId),
+                              albumId: _wallAlbumId,
+                              selectedIds: _ids,
+                              allowLivePhoto:
+                                  widget.bridge.options.allowLivePhoto,
+                              assetFor: _asset,
+                              onSelect: _toggleWall,
+                              onPreview: (id, ids) {
+                                if (_pendingSelections == 0) {
+                                  _preview(focusId: id, albumCandidates: ids);
+                                }
+                              },
+                              onAccessError: _wallReadError,
+                            )
+                          : OhosView(
+                              key: _gridKey,
+                              viewType: 'live_photo_kit/photo_picker',
+                              creationParams: {
+                                if (widget.selectionRequestId != null)
+                                  'selectionRequestId':
+                                      widget.selectionRequestId,
+                                if (widget.selectionRequestId != null &&
+                                    !widget.referencesOnly)
+                                  'editableAlbum': true,
+                                if (wallAlbum) ...{
+                                  'photoWallAlbum': true,
+                                  'photoWallAccent':
+                                      _arkColor(PhotoWallAlbumStyle.accentArgb),
+                                  'photoWallBackground': _arkColor(
+                                      PhotoWallAlbumStyle.backgroundArgb),
+                                },
+                                'maxAssets': widget.maxAssets,
+                                if (widget.minDurationSeconds != null)
+                                  'minVideoSeconds': widget.minDurationSeconds!,
+                                if (widget.maxDurationSeconds != null)
+                                  'maxVideoSeconds': widget.maxDurationSeconds!,
+                                'albumMode':
+                                    widget.bridge.options.albumMode.name,
+                                'allowLivePhoto':
+                                    widget.bridge.options.allowLivePhoto,
+                                if (widget.bridge.options.maxVideoBytes != null)
+                                  'maxVideoBytes':
+                                      widget.bridge.options.maxVideoBytes,
+                                if (widget.bridge.options.maxVideoDuration !=
+                                    null)
+                                  'maxVideoDurationMs': widget.bridge.options
+                                      .maxVideoDuration!.inMilliseconds,
+                                'selectedUris': _selection
+                                    .where((asset) => asset.capture == null)
+                                    .map((asset) => asset.id)
+                                    .toSet()
+                                    .toList(),
+                              },
+                              creationParamsCodec: const StandardMessageCodec(),
+                              onPlatformViewCreated: _created,
+                            ),
                 ),
                 if (widget.enableCamera ||
                     _versions.values.any((a) => a.capture != null))
@@ -908,7 +1124,10 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                     padding:
                         const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
                     child: Text(_notice!,
-                        style: const TextStyle(color: MediaStyle.warning)),
+                        style: TextStyle(
+                            color: wallGrid
+                                ? const Color(0xff922d19)
+                                : MediaStyle.warning)),
                   ),
                 if (widget.bridge.options.allowEditing &&
                     _inNativePreview &&
@@ -920,7 +1139,13 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                     child: Text('勾选这张照片后可编辑',
                         style: TextStyle(color: Colors.white70, fontSize: 12)),
                   ),
-                if (!_choosingAlbum)
+                if (wallGrid)
+                  PhotoWallAlbumBar(
+                    count: _ids.length,
+                    onPreview: enabled ? _previewSelected : null,
+                    onUpload: enabled ? _complete : null,
+                  )
+                else if (!_choosingAlbum)
                   if (_completing && !widget.bridge.preparation.isUploading)
                     DelayedPickerFeedback(
                         builder: (spinning) => _actionBar(
@@ -940,6 +1165,8 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
       child: page,
     );
   }
+
+  String _arkColor(int argb) => '#${argb.toRadixString(16).padLeft(8, '0')}';
 
   Widget _actionBar(bool available, bool enabled, String? current, bool canEdit,
       bool spinning) {

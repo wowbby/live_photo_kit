@@ -17,6 +17,21 @@ import 'capture_photo_review.dart';
 import 'picker_route_completion.dart';
 import '../media/photo_preparation.dart';
 import 'media_style.dart';
+import 'photo_wall_album_style.dart';
+import 'photo_wall_grid_marks.dart';
+
+final _photoWallTheme = ThemeData(
+  useMaterial3: true,
+  colorScheme: ColorScheme.fromSeed(seedColor: PhotoWallAlbumStyle.accent),
+  primaryColor: Colors.white,
+  scaffoldBackgroundColor: PhotoWallAlbumStyle.background,
+  canvasColor: PhotoWallAlbumStyle.background,
+  appBarTheme: const AppBarTheme(
+    backgroundColor: PhotoWallAlbumStyle.background,
+    foregroundColor: Colors.black87,
+    systemOverlayStyle: SystemUiOverlayStyle.dark,
+  ),
+);
 
 /// Keeps edits local to this picker visit. Only the final result leaves it.
 class EditableAssetPickerDelegate
@@ -38,7 +53,11 @@ class EditableAssetPickerDelegate
             .toSet(),
         _selectionOrder = initialSelection.map((a) => a.id).toList(),
         super(
-          pickerTheme: MediaStyle.theme,
+          gridCount:
+              bridge.options.photoWallAlbum ? PhotoWallAlbumStyle.columns : 4,
+          pickerTheme: bridge.options.photoWallAlbum
+              ? _photoWallTheme
+              : MediaStyle.theme,
           shouldRevertGrid: bridge.options.embeddedInHostRoute &&
                   defaultTargetPlatform == TargetPlatform.android
               ? true
@@ -55,6 +74,38 @@ class EditableAssetPickerDelegate
   }
 
   final MediaBridge bridge;
+  bool get _photoWall => bridge.options.photoWallAlbum;
+
+  @override
+  Color get thumbnailPlaceholderColor => _photoWall
+      ? PhotoWallAlbumStyle.background
+      : super.thumbnailPlaceholderColor;
+
+  @override
+  double get itemSpacing =>
+      _photoWall ? PhotoWallAlbumStyle.gridSpacing : super.itemSpacing;
+
+  @override
+  Widget assetsGridBuilder(BuildContext context) => _photoWall
+      ? Padding(
+          padding: const EdgeInsets.symmetric(
+              horizontal: PhotoWallAlbumStyle.gridInset),
+          child: super.assetsGridBuilder(context))
+      : super.assetsGridBuilder(context);
+
+  @override
+  Widget backButton(BuildContext context) => _photoWall
+      ? IconButton(
+          tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+          icon: const Icon(Icons.arrow_back_ios_new_rounded, size: 21),
+          onPressed: () => Navigator.maybeOf(context)?.maybePop())
+      : super.backButton(context);
+
+  @override
+  Widget buildLivePhotoIndicator(BuildContext context, AssetEntity asset) =>
+      _photoWall
+          ? const PhotoWallLiveMark()
+          : super.buildLivePhotoIndicator(context, asset);
   final bool enableCamera, saveCapturedToAlbum;
   bool _capturing = false;
   bool _checkingVideo = false;
@@ -310,8 +361,10 @@ class EditableAssetPickerDelegate
   @override
   Widget build(BuildContext context) {
     _completion.observe(context);
-    _toolbarHeight = MediaActionBar.heightFor(
-        context, MediaQuery.sizeOf(context).width, completionLabel);
+    _toolbarHeight = _photoWall
+        ? PhotoWallAlbumBar.heightFor(context)
+        : MediaActionBar.heightFor(
+            context, MediaQuery.sizeOf(context).width, completionLabel);
     return AnimatedBuilder(
       animation: Listenable.merge([_revision, bridge.preparation]),
       builder: (context, _) => PopScope(
@@ -387,13 +440,15 @@ class EditableAssetPickerDelegate
         builder: (context, _) {
           final path = provider.currentPath?.path;
           final limited = isPermissionLimited && provider.isAssetsEmpty;
-          final title = path == null
-              ? (isPermissionLimited
-                  ? textDelegate.changeAccessibleLimitedAssets
-                  : '相册')
-              : (isPermissionLimited && path.isAll
-                  ? textDelegate.accessiblePathName
-                  : pathNameBuilder?.call(path) ?? path.name);
+          final title = _photoWall && (path == null || path.isAll) && !limited
+              ? '选择图片'
+              : path == null
+                  ? (isPermissionLimited
+                      ? textDelegate.changeAccessibleLimitedAssets
+                      : '相册')
+                  : (isPermissionLimited && path.isAll
+                      ? textDelegate.accessiblePathName
+                      : pathNameBuilder?.call(path) ?? path.name);
           return Center(
               child: ConstrainedBox(
                   constraints: BoxConstraints(
@@ -408,8 +463,10 @@ class EditableAssetPickerDelegate
                                 : () => isSwitchingPath.value =
                                     !isSwitchingPath.value,
                     style: TextButton.styleFrom(
-                        foregroundColor: MediaStyle.ink,
-                        disabledForegroundColor: MediaStyle.muted,
+                        foregroundColor:
+                            _photoWall ? Colors.black87 : MediaStyle.ink,
+                        disabledForegroundColor:
+                            _photoWall ? Colors.black54 : MediaStyle.muted,
                         minimumSize: const Size(48, 48),
                         padding: const EdgeInsets.symmetric(horizontal: 8),
                         textStyle: const TextStyle(
@@ -426,7 +483,7 @@ class EditableAssetPickerDelegate
                                   : path?.isAll == true && isPermissionLimited
                                       ? semanticsTextDelegate.accessiblePathName
                                       : title)),
-                      if (path != null || limited) ...[
+                      if (!_photoWall && (path != null || limited)) ...[
                         const SizedBox(width: 4),
                         Icon(
                             isSwitchingPath.value
@@ -477,7 +534,9 @@ class EditableAssetPickerDelegate
   Widget loadingIndicator(BuildContext context) {
     if (!provider.isAssetsEmpty ||
         provider.hasAssetsToDisplay ||
-        (!enableCamera && !_versions.values.any((a) => a.capture != null))) {
+        (!_photoWall &&
+            !enableCamera &&
+            !_versions.values.any((a) => a.capture != null))) {
       return super.loadingIndicator(context);
     }
     return Column(children: [
@@ -550,11 +609,14 @@ class EditableAssetPickerDelegate
             Padding(
               padding: const EdgeInsets.all(12),
               child: Text(_error!,
-                  style: const TextStyle(color: MediaStyle.warning)),
+                  style: TextStyle(
+                      color: _photoWall
+                          ? _photoWallTheme.colorScheme.error
+                          : MediaStyle.warning)),
             ),
           if (isPermissionLimited) accessLimitedBottomTip(context),
           ColoredBox(
-              color: MediaStyle.surface,
+              color: _photoWall ? Colors.white : MediaStyle.surface,
               child: Padding(
                   padding: EdgeInsets.only(
                       bottom: MediaQuery.paddingOf(context).bottom),
@@ -567,36 +629,55 @@ class EditableAssetPickerDelegate
         ],
       );
 
-  Widget _actionBar(BuildContext context, bool spinning) => MediaActionBar(
-      leading: spinning
-          ? CancelPickerConfirmation(
-              onPressed:
-                  bridge.preparation.isActive && !bridge.preparation.isCancelled
-                      ? bridge.preparation.cancel
-                      : null)
-          : Row(mainAxisSize: MainAxisSize.min, children: [
-              previewButton(context),
-              if (bridge.options.showOriginalChoice)
-                ValueListenableBuilder<int>(
-                    valueListenable: _revision,
-                    builder: (context, _, __) => TextButton.icon(
-                          onPressed: _closing || _completing
-                              ? null
-                              : () {
-                                  bridge.originalSelected =
-                                      !bridge.originalSelected;
-                                  _revision.value++;
-                                },
-                          icon: Icon(
-                              bridge.originalSelected
-                                  ? Icons.check_circle
-                                  : Icons.radio_button_unchecked,
-                              size: 18),
-                          label: const Text('原图'),
-                        )),
-            ]),
-      confirm: confirmButton(context, spinning: spinning),
-      confirmLabel: completionLabel);
+  Widget _actionBar(BuildContext context, bool spinning) {
+    if (_photoWall) {
+      return AnimatedBuilder(
+        animation: Listenable.merge([provider, _revision]),
+        builder: (context, _) {
+          final selected = _selection;
+          final available = !_viewing && !_completing && !_closing;
+          return PhotoWallAlbumBar(
+            count: selected.length,
+            onPreview: available && selected.isNotEmpty
+                ? () => _openPhotos(context, selected, 0)
+                : null,
+            onUpload:
+                available && _canComplete ? () => _confirm(context) : null,
+          );
+        },
+      );
+    }
+    return MediaActionBar(
+        leading: spinning
+            ? CancelPickerConfirmation(
+                onPressed: bridge.preparation.isActive &&
+                        !bridge.preparation.isCancelled
+                    ? bridge.preparation.cancel
+                    : null)
+            : Row(mainAxisSize: MainAxisSize.min, children: [
+                previewButton(context),
+                if (bridge.options.showOriginalChoice)
+                  ValueListenableBuilder<int>(
+                      valueListenable: _revision,
+                      builder: (context, _, __) => TextButton.icon(
+                            onPressed: _closing || _completing
+                                ? null
+                                : () {
+                                    bridge.originalSelected =
+                                        !bridge.originalSelected;
+                                    _revision.value++;
+                                  },
+                            icon: Icon(
+                                bridge.originalSelected
+                                    ? Icons.check_circle
+                                    : Icons.radio_button_unchecked,
+                                size: 18),
+                            label: const Text('原图'),
+                          )),
+              ]),
+        confirm: confirmButton(context, spinning: spinning),
+        confirmLabel: completionLabel);
+  }
 
   @override
   Widget previewButton(BuildContext context) => Row(
@@ -706,31 +787,40 @@ class EditableAssetPickerDelegate
   Widget selectIndicator(BuildContext context, int index, AssetEntity asset) {
     // A rounded inner corner leaves the centre free for preview while the
     // selection target still spans 48 logical pixels on narrow phones.
-    final cellWidth =
-        (MediaQuery.sizeOf(context).width - (gridCount - 1) * itemSpacing) /
-            gridCount;
+    final gridWidth = MediaQuery.sizeOf(context).width -
+        (_photoWall ? 2 * PhotoWallAlbumStyle.gridInset : 0);
+    final cellWidth = (gridWidth - (gridCount - 1) * itemSpacing) / gridCount;
     final targetSize = (cellWidth * .65).clamp(0.0, 48.0);
-    return PositionedDirectional(
-      top: 0,
-      end: 0,
-      child: AnimatedBuilder(
-        animation: Listenable.merge([provider, _revision]),
-        builder: (context, _) {
-          final order = _orderOf(asset);
-          final corner = MediaSelectionCorner(
-            key: ValueKey('album-select-${asset.id}'),
-            label:
-                '${order != null ? '取消选择' : '选择'}${asset.type == AssetType.video ? '视频' : '照片'}',
-            order: order,
-            targetSize: targetSize,
-            onTap: () => selectAsset(context, asset, index, order != null),
-          );
-          return assetFor(asset).displaysStatic
-              ? corner
-              : firstAlbumSelection(asset, corner);
-        },
-      ),
+    final indicator = AnimatedBuilder(
+      animation: Listenable.merge([provider, _revision]),
+      builder: (context, _) {
+        final order = _orderOf(asset);
+        final label =
+            '${order != null ? '取消选择' : '选择'}${asset.type == AssetType.video ? '视频' : '照片'}';
+        void toggle() => selectAsset(context, asset, index, order != null);
+        final corner = _photoWall
+            ? PhotoWallSelectionMark(
+                key: ValueKey('album-select-${asset.id}'),
+                selected: order != null,
+                semanticLabel: label,
+                targetSize: targetSize,
+                onTap: toggle,
+              )
+            : MediaSelectionCorner(
+                key: ValueKey('album-select-${asset.id}'),
+                label: label,
+                order: order,
+                targetSize: targetSize,
+                onTap: toggle,
+              );
+        return assetFor(asset).displaysStatic
+            ? corner
+            : firstAlbumSelection(asset, corner);
+      },
     );
+    return _photoWall
+        ? Positioned(bottom: 0, right: 0, child: indicator)
+        : PositionedDirectional(top: 0, end: 0, child: indicator);
   }
 
   @override
@@ -740,11 +830,13 @@ class EditableAssetPickerDelegate
           excludeFromSemantics: true,
           behavior: HitTestBehavior.opaque,
           onTap: () => viewAsset(context, index, asset),
-          child: AnimatedBuilder(
-            animation: Listenable.merge([provider, _revision]),
-            builder: (context, _) =>
-                MediaSelectionBackdrop(order: _orderOf(asset)),
-          ),
+          child: _photoWall
+              ? const SizedBox.expand()
+              : AnimatedBuilder(
+                  animation: Listenable.merge([provider, _revision]),
+                  builder: (context, _) =>
+                      MediaSelectionBackdrop(order: _orderOf(asset)),
+                ),
         ),
       );
 
@@ -755,6 +847,11 @@ class EditableAssetPickerDelegate
       AssetEntity asset,
       Widget child,
       List<SpecialItemFinalized> specialItemsFinalized) {
+    final tile = _photoWall
+        ? ClipRRect(
+            borderRadius: BorderRadius.circular(PhotoWallAlbumStyle.tileRadius),
+            child: child)
+        : child;
     return ValueListenableBuilder<bool>(
       valueListenable: isSwitchingPath,
       builder: (context, switching, _) => AnimatedBuilder(
@@ -771,8 +868,8 @@ class EditableAssetPickerDelegate
           onTapHint: asset.type == AssetType.video ? '预览视频' : '预览照片',
           onTap: () => viewAsset(context, index, asset),
           child: assetFor(asset).displaysStatic
-              ? child
-              : groupAlbumCell(asset, child),
+              ? tile
+              : groupAlbumCell(asset, tile),
         ),
       ),
     );

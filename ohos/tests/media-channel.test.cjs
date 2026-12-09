@@ -83,6 +83,8 @@ function setup() {
         if(id.startsWith('./'))return load(id.slice(2));
         if(id==='@ohos.file.fs')return {default:fileApi};
         if(id==='@ohos.security.cryptoFramework')return {default:{createMd:()=>{const hash=crypto.createHash('sha256');return {update:async blob=>hash.update(blob.data),digest:async()=>({data:new Uint8Array(hash.digest())})};}}};
+        if(id==='@ohos.abilityAccessCtrl') return {default:{GrantStatus:{PERMISSION_GRANTED:0},
+          createAtManager:()=>({checkAccessTokenSync:()=>0})}};
         if(id==='@ohos.file.photoAccessHelper')return {default:native};
         if(id==='@ohos.data.dataSharePredicates')return {default:{DataSharePredicates:class{equalTo(k,v){this.uri=v;}}}};
         if(id==='@ohos.file.fileuri')return {default:{getUriFromPath:p=>p}};
@@ -95,13 +97,31 @@ function setup() {
     return module.exports;
   }
   const {MediaChannel}=load('MediaChannel'), {PreviewSession}=load('PreviewSession');
-  const channels=[];const newChannel=()=>{const channel=new MediaChannel({cacheDir,filesDir:root},{});channels.push(channel);return channel;};
+  const channels=[];const newChannel=()=>{const channel=new MediaChannel({cacheDir,filesDir:root,applicationInfo:{accessTokenId:7}},{});channels.push(channel);return channel;};
   const channel=newChannel();
   const inspect=async(n,refresh=false,allowLive=true)=>{channel.authorizePickedUri(uri(n));return channel.inspect(uri(n),refresh,allowLive);};
   const folderCount=()=>fs.existsSync(`${cacheDir}/live_photo_originals`)?fs.readdirSync(`${cacheDir}/live_photo_originals`).length:0;
   const inlineFactory=new (load('InlineMotionView').InlineMotionFactory)(()=>({cacheDir,filesDir:root}),{},()=>channel);
-  return {channel,newChannel,fileApi,set beforeOpen(v){beforeOpen=v;},set afterRead(v){afterRead=v;},freezeTime:()=>{fixedNow=12345;},inlineFactory,finishPlayerRelease:()=>finishPlayerRelease(),inspect,PreviewSession,root,cacheDir,names,moving,videos,timers,folderCount,set detachedCallbacks(v){detachedCallbacks=v;},get callbackError(){return callbackError;},get reads(){return reads;},set videoMime(v){videoMime=v;},set imageMime(v){imageMime=v;},set queryFailure(v){queryFailure=v;},set heldWrite(v){heldWrite=v;},set heldImageWrite(v){heldImageWrite=v;},cleanup(){for(const c of channels)c.dispose();fs.rmSync(root,{recursive:true,force:true});}};
+  return {sessions:load('PhotoSourceSession').PhotoSourceSession,channel,newChannel,fileApi,set beforeOpen(v){beforeOpen=v;},set afterRead(v){afterRead=v;},freezeTime:()=>{fixedNow=12345;},inlineFactory,finishPlayerRelease:()=>finishPlayerRelease(),inspect,PreviewSession,root,cacheDir,names,moving,videos,timers,folderCount,set detachedCallbacks(v){detachedCallbacks=v;},get callbackError(){return callbackError;},get reads(){return reads;},set videoMime(v){videoMime=v;},set imageMime(v){imageMime=v;},set queryFailure(v){queryFailure=v;},set heldWrite(v){heldWrite=v;},set heldImageWrite(v){heldImageWrite=v;},cleanup(){for(const c of channels)c.dispose();fs.rmSync(root,{recursive:true,force:true});}};
 }
+test('photo wall selection authorizes a live pair in the current visit and rejects an expired request',async s=>{
+  const id=uri(9);
+  s.moving.add(id);
+  const authorize=(requestId)=>new Promise((success,reject)=>s.channel.onMethodCall({
+    method:'wallAlbumAuthorize', argument:k=>({id,requestId,maxAssets:9})[k]
+  },{success,error:(code,message)=>reject(new Error(code+': '+message))}));
+  const request='current-wall-visit';
+  s.sessions.begin(request,'album','image',9);
+  assert.equal(await authorize('stale'),false);
+  assert.equal(await authorize(request),true);
+  assert.equal(s.sessions.acceptsAlbum(request,[id]),true);
+  const pair=await s.channel.inspect(id);
+  assert.deepEqual(Array.from(pair.get('resources'),a=>a.get('role')),['originalPhoto','pairedVideo']);
+  s.sessions.end(request);
+  await assert.rejects(s.channel.inspect(id),/重新选择/);
+  assert.equal(await authorize(),true);
+  assert.equal((await s.channel.inspect(id)).get('exportReady'),true);
+});
 test('moving image and video preparation overlap and publish only after both validate',async s=>{
   s.moving.add(uri(1));const starts=[],finish=[];
   s.heldImageWrite=p=>{starts.push('image');return new Promise(resolve=>finish.push(()=>{fs.writeFileSync(p,'image');resolve();}));};

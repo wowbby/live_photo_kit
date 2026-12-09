@@ -23,6 +23,7 @@ class PhotoPickerOptions {
       this.allowText = false,
       this.enableCamera = false,
       this.albumMode = PhotoMediaMode.photoOnly,
+      this.photoWallAlbum = false,
       this.captureMode = PhotoMediaMode.photoOnly,
       this.currentAlbumImages = false,
       this.currentIOSAlbumMedia = false,
@@ -59,6 +60,9 @@ class PhotoPickerOptions {
 
   /// The album and camera may offer different media types.
   final PhotoMediaMode albumMode, captureMode;
+
+  /// Use the photo wall's image list and upload actions on the album screen.
+  final bool photoWallAlbum;
 
   /// Use the current still rendition, as displayed by the system album.
   final bool currentAlbumImages;

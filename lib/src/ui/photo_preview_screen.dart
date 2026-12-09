@@ -18,6 +18,7 @@ class PhotoPreviewScreen extends StatefulWidget {
     required this.assets,
     this.initialIndex = 0,
     this.initialInspection,
+    this.beforeInspect,
     this.onRemove,
     this.onEdited,
     this.onSelectionChanged,
@@ -41,6 +42,9 @@ class PhotoPreviewScreen extends StatefulWidget {
   final List<SelectedAsset> assets;
   final int initialIndex;
   final Future<MediaAsset>? initialInspection;
+
+  /// Register a visible gallery URI before its first media read.
+  final Future<void> Function(SelectedAsset)? beforeInspect;
   final ValueChanged<String>? onRemove;
 
   /// Records draft changes (image edits or the choice to keep motion).
@@ -256,12 +260,20 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   bool _isCurrentAlbumPhoto(SelectedAsset item) =>
       widget.bridge.preloadsCurrentAlbumImages && item.capture == null;
 
-  Future<MediaAsset> _inspect(SelectedAsset selected) => _details.putIfAbsent(
-      selected.id,
-      () => widget.bridge.inspect(selected.id,
-          refresh: _refreshRequested.remove(selected.id) ||
-              (selected.id == _assets[_index].id &&
-                  _isCurrentAlbumPhoto(selected))));
+  Future<MediaAsset> _inspect(SelectedAsset selected) =>
+      _details.putIfAbsent(selected.id, () {
+        final refresh = _refreshRequested.remove(selected.id) ||
+            (selected.id == _assets[_index].id &&
+                _isCurrentAlbumPhoto(selected));
+        final authorize = widget.beforeInspect;
+        if (authorize == null) {
+          return widget.bridge.inspect(selected.id, refresh: refresh);
+        }
+        return authorize(selected).then((_) {
+          if (!mounted) throw const PhotoPreparationCancelled();
+          return widget.bridge.inspect(selected.id, refresh: refresh);
+        });
+      });
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {

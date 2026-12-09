@@ -1,0 +1,174 @@
+import 'dart:io';
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:live_photo_kit/src/api/photo_picker_options.dart';
+import 'package:live_photo_kit/src/ess/ess_picker_options.dart';
+import 'package:live_photo_kit/src/media/media_asset.dart';
+import 'package:live_photo_kit/src/media/media_bridge.dart';
+import 'package:live_photo_kit/src/ui/photo_wall_album_style.dart';
+import 'package:live_photo_kit/src/ui/photo_wall_grid_marks.dart';
+
+import 'support/mock_grid_library.dart';
+
+class _PhotoLibrary extends TestPhotoLibrary {
+  _PhotoLibrary() : super(8, false);
+
+  @override
+  Map<String, Object> range(int start, int end) {
+    final result = super.range(start, end);
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      for (final row in result['data'] as List<Map<String, Object>>) {
+        if (row['id'] == id(3)) row['subtype'] = 1 << 3; // photoLive
+      }
+    }
+    return result;
+  }
+}
+
+class _Bridge extends MediaBridge {
+  @override
+  String get platform =>
+      defaultTargetPlatform == TargetPlatform.iOS ? 'ios' : 'android';
+
+  @override
+  void preloadSelection(Iterable<String> assetIds) {}
+
+  @override
+  Future<MediaAsset> inspect(String id, {bool refresh = false}) async =>
+      MediaAsset.fromMap({'assetId': id, 'format': 'still'});
+}
+
+void main() {
+  test('only ESS photo-only albums opt in to the photo wall', () {
+    expect(const PhotoPickerOptions().photoWallAlbum, isFalse);
+    for (final types in [
+      ['photo'],
+      ['video'],
+      ['photo', 'video']
+    ]) {
+      final options = parseEssPickerOptions({'mediaTypes': types},
+          embeddedInHostRoute: true)!;
+      expect(
+          options.photoWallAlbum, types.length == 1 && types.first == 'photo');
+    }
+  });
+
+  testWidgets('ESS photo album shows three columns and submits in tap order',
+      (tester) async {
+    tester.view.devicePixelRatio = 2;
+    tester.view.physicalSize = const Size(750, 1624);
+    addTearDown(tester.view.reset);
+    final library = _PhotoLibrary();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const gallery = MethodChannel('com.fluttercandies/photo_manager');
+    const media = MethodChannel('live_photo_kit/media');
+    messenger.setMockMethodCallHandler(gallery, library.call);
+    messenger.setMockMethodCallHandler(media, (call) async {
+      if (call.method == 'hasMotionBadge') {
+        return call.arguments['assetId'] == library.id(3);
+      }
+      if (call.method == 'readLocalAlbumGridThumbnail') {
+        return await library.call(const MethodCall('getThumb'));
+      }
+      return null;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(gallery, null);
+      messenger.setMockMethodCallHandler(media, null);
+    });
+
+    const home = Key('test-home');
+    await tester.pumpWidget(const MaterialApp(home: Scaffold(key: home)));
+    final context = tester.element(find.byKey(home));
+    final bridge = _Bridge();
+    final options = parseEssPickerOptions({
+      'mediaTypes': ['photo'],
+      'allowLivePhoto': true,
+      'allowEditing': true,
+    }, embeddedInHostRoute: true)!;
+    final result = bridge.withEditDirectory(Directory.systemTemp,
+        () => bridge.pick(context, const [], maxAssets: 4),
+        options: options);
+    await tester.pumpAndSettle();
+
+    // First-frame grouping releases thumbnail controls when its deadline expires.
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pumpAndSettle();
+
+    Finder cell(int index) => find.byKey(ValueKey(library.id(index)));
+    Finder check(int index) =>
+        find.byKey(ValueKey('album-select-${library.id(index)}'));
+    final newest = tester.getCenter(cell(0));
+    final rows = <int, Set<int>>{};
+    for (var i = 0; i < 8; i++) {
+      final center = tester.getCenter(cell(i));
+      rows.putIfAbsent(center.dy.round(), () => {}).add(center.dx.round());
+    }
+    expect(rows.values.map((columns) => columns.length),
+        unorderedEquals([3, 3, 2]));
+    expect(find.text('选择图片'), findsOneWidget);
+    expect(find.text('编辑'), findsNothing);
+    expect(find.text('上传'), findsOneWidget);
+    expect(find.text('预览'), findsOneWidget);
+    final preview = find.byKey(const Key('album-preview'));
+    final upload = find.byKey(const Key('album-confirm'));
+    expect(tester.widget<ButtonStyleButton>(preview).onPressed, isNull);
+    expect(tester.widget<ButtonStyleButton>(upload).onPressed, isNull);
+    final live = find.byType(PhotoWallLiveMark);
+    expect(live, findsOneWidget);
+    final liveIcon =
+        find.descendant(of: live, matching: find.byType(CustomPaint));
+    final liveBounds = tester.getRect(cell(3));
+    final iconBounds = tester.getRect(liveIcon);
+    expect(liveBounds.contains(iconBounds.topLeft), isTrue);
+    expect(iconBounds.right, lessThan(liveBounds.center.dx));
+    expect(iconBounds.bottom, lessThan(liveBounds.center.dy));
+    BoxDecoration markDecoration(int index) => tester
+        .widget<Container>(
+            find.descendant(of: check(index), matching: find.byType(Container)))
+        .decoration! as BoxDecoration;
+    expect(tester.widget<PhotoWallSelectionMark>(check(3)).selected, isFalse);
+    expect(markDecoration(3).shape, BoxShape.circle);
+    expect((markDecoration(3).border! as Border).top.color,
+        const Color(0xccffffff));
+    expect(markDecoration(3).color, const Color(0x38000000));
+    expect(tester.getCenter(check(0)).dx, greaterThan(newest.dx));
+    expect(tester.getCenter(check(0)).dy, greaterThan(newest.dy));
+
+    await tester.tap(check(3));
+    await tester.pumpAndSettle();
+    await tester.tap(check(1));
+    await tester.pumpAndSettle();
+    expect(find.text('上传（2）'), findsOneWidget);
+    for (final index in [3, 1]) {
+      expect(
+          tester.widget<PhotoWallSelectionMark>(check(index)).selected, isTrue);
+      expect(PhotoWallAlbumStyle.accent, const Color(0xff26d0d4));
+      expect(markDecoration(index).color, PhotoWallAlbumStyle.accent);
+      final checkIcon =
+          find.descendant(of: check(index), matching: find.byType(CustomPaint));
+      expect(
+          checkIcon,
+          paints
+            ..rrect(color: Colors.white)
+            ..rrect(color: Colors.white));
+    }
+    expect(find.text('1'), findsNothing);
+    expect(find.text('2'), findsNothing);
+
+    await tester.tap(find.text('预览'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const Key('preview-edit')), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('上传（2）'));
+    await tester.pumpAndSettle();
+    expect((await result)!.map((asset) => asset.id),
+        [library.id(3), library.id(1)]);
+  },
+      variant: const TargetPlatformVariant(
+          {TargetPlatform.android, TargetPlatform.iOS}));
+}

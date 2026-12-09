@@ -125,8 +125,12 @@ class _PresentationState extends State<AlbumFirstPresentation> {
 }
 
 class AlbumFirstCell extends StatefulWidget {
-  const AlbumFirstCell({super.key, required this.child});
+  const AlbumFirstCell(
+      {super.key,
+      required this.child,
+      this.placeholderColor = MediaStyle.surface});
   final Widget child;
+  final Color placeholderColor;
 
   static void thumbnailReady(BuildContext context) =>
       context.findAncestorStateOfType<_CellState>()?.report();
@@ -163,9 +167,9 @@ class _CellState extends State<AlbumFirstCell> {
   Widget build(BuildContext context) => Stack(fit: StackFit.expand, children: [
         ExcludeSemantics(excluding: _held, child: widget.child),
         if (_held)
-          const Positioned.fill(
-              child:
-                  AbsorbPointer(child: ColoredBox(color: MediaStyle.surface))),
+          Positioned.fill(
+              child: AbsorbPointer(
+                  child: ColoredBox(color: widget.placeholderColor))),
       ]);
 
   @override

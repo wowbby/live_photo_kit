@@ -1,0 +1,133 @@
+import 'dart:math' as math;
+
+import 'package:flutter/material.dart';
+
+import 'photo_wall_album_style.dart';
+
+/// The corner target stays larger than the visible check mark.
+class PhotoWallSelectionMark extends StatelessWidget {
+  const PhotoWallSelectionMark({
+    super.key,
+    required this.selected,
+    required this.onTap,
+    required this.semanticLabel,
+    this.targetSize = 48,
+  });
+
+  final bool selected;
+  final VoidCallback onTap;
+  final String semanticLabel;
+  final double targetSize;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        label: semanticLabel,
+        checked: selected,
+        button: true,
+        onTap: onTap,
+        child: ClipRRect(
+            borderRadius:
+                BorderRadius.only(topLeft: Radius.circular(targetSize)),
+            child: GestureDetector(
+              excludeFromSemantics: true,
+              behavior: HitTestBehavior.opaque,
+              onTap: onTap,
+              child: SizedBox.square(
+                dimension: targetSize,
+                child: Align(
+                  alignment: Alignment.bottomRight,
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 6, bottom: 6),
+                    child: Container(
+                      width: 20,
+                      height: 20,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: selected
+                            ? PhotoWallAlbumStyle.accent
+                            : const Color(0x38000000),
+                        border: selected
+                            ? null
+                            : Border.all(color: const Color(0xccffffff)),
+                      ),
+                      child: selected
+                          ? const CustomPaint(painter: _PhotoWallCheckPainter())
+                          : null,
+                    ),
+                  ),
+                ),
+              ),
+            )),
+      );
+}
+
+class _PhotoWallCheckPainter extends CustomPainter {
+  const _PhotoWallCheckPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    // MasterGo's check is the union of two rounded bars rotated about
+    // their top-left origin on the 40 px circle.
+    final white = Paint()..color = Colors.white;
+    canvas.save();
+    canvas.scale(size.width / 40, size.height / 40);
+    canvas.translate(9.5, 20.29);
+    canvas.rotate(-math.pi / 4);
+    const corner = Radius.circular(2);
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(const Rect.fromLTWH(0, 0, 3.33, 11.11), corner),
+        white);
+    canvas.drawRRect(
+        RRect.fromRectAndRadius(
+            const Rect.fromLTWH(.01, 7.82, 18.89, 3.33), corner),
+        white);
+    canvas.restore();
+  }
+
+  @override
+  bool shouldRepaint(_PhotoWallCheckPainter oldDelegate) => false;
+}
+
+class PhotoWallLiveMark extends StatelessWidget {
+  const PhotoWallLiveMark({super.key});
+
+  @override
+  Widget build(BuildContext context) => const IgnorePointer(
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: Padding(
+            padding: EdgeInsets.only(left: 6, top: 6),
+            child:
+                CustomPaint(size: Size.square(24), painter: _LiveMarkPainter()),
+          ),
+        ),
+      );
+}
+
+class _LiveMarkPainter extends CustomPainter {
+  const _LiveMarkPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final center = size.center(Offset.zero);
+    // The artwork is 48 px at 2x, with three concentric inner strokes.
+    final scale = size.shortestSide / 48;
+    final paint = Paint()
+      ..color = Colors.white
+      ..style = PaintingStyle.stroke;
+    paint.strokeWidth = 4 * scale;
+    canvas.drawCircle(center, 5.5 * scale, paint);
+    paint.strokeWidth = 2.5 * scale;
+    canvas.drawCircle(center, 13.75 * scale, paint);
+    paint.strokeWidth = 2 * scale;
+    final outer = Rect.fromCircle(center: center, radius: 20 * scale);
+    // Each dash and gap spans two design pixels along the outer circle.
+    const step = 2 * math.pi / 31;
+    for (var i = 0; i < 31; i++) {
+      canvas.drawArc(outer, -math.pi / 2 + i * step, step / 2, false, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(_LiveMarkPainter oldDelegate) => false;
+}

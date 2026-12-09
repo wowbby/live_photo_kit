@@ -10,6 +10,7 @@ import media from '@ohos.multimedia.media';
 import window from '@ohos.window';
 import { BinaryMessenger, MethodCall, MethodCallHandler, MethodChannel, MethodResult } from '@ohos/flutter_ohos';
 import { EssMediaNormalizer } from './EssMediaNormalizer';
+import { PhotoWallLibrary, wallAlbumPermission } from './PhotoWallLibrary';
 import { PhotoSourceSession } from './PhotoSourceSession';
 import { PreviewSession } from './PreviewSession';
 import { videoAudioFlag, videoRotation, writeVideoCover } from './VideoFile';
@@ -72,6 +73,7 @@ export class MediaChannel implements MethodCallHandler {
   private context: common.UIAbilityContext;
   private cameraCapture: CameraCapture;
   private essMedia: EssMediaNormalizer;
+  private wallLibrary?: PhotoWallLibrary;
   private channel: MethodChannel;
   // Authorization records represent previously granted URIs, not the current picker selection.
   private selected: Map<string, number> = new Map<string, number>();
@@ -100,6 +102,7 @@ export class MediaChannel implements MethodCallHandler {
     this.disposed = true;
     this.cameraCapture.dispose();
     this.essMedia.dispose();
+    this.wallLibrary?.close().catch((): void => {});
     this.channel.setMethodCallHandler(null);
     if (PreviewSession.result) {
       PreviewSession.error = '预览页面已关闭。';
@@ -136,8 +139,45 @@ export class MediaChannel implements MethodCallHandler {
     });
   }
 
+  private get photoWall(): PhotoWallLibrary {
+    if (!this.wallLibrary) this.wallLibrary = new PhotoWallLibrary(this.context);
+    return this.wallLibrary;
+  }
+
   private async handle(call: MethodCall, result: MethodResult): Promise<void> {
     switch (call.method) {
+      case 'wallAlbumPermission':
+        result.success(await wallAlbumPermission(this.context, call.argument('request') === true));
+        break;
+      case 'wallAlbumClose':
+        await this.wallLibrary?.close();
+        result.success(null);
+        break;
+      case 'wallAlbums':
+        result.success(await this.photoWall.albums());
+        break;
+      case 'wallAlbumPage':
+        result.success(await this.photoWall.page(call.argument('albumId') as string,
+          call.argument('offset') as number, call.argument('limit') as number));
+        break;
+      case 'wallAlbumThumbnail':
+        result.success(await this.photoWall.thumbnail(call.argument('id') as string, call.argument('size') as number));
+        break;
+      case 'wallAlbumAuthorize': {
+        const uri = call.argument('id') as string;
+        const requestId = call.argument('requestId') as string | null;
+        const visit = typeof requestId === 'string' ? PhotoSourceSession.album(requestId, 'photoOnly',
+          call.argument('maxAssets') as number) : undefined;
+        if ((typeof requestId === 'string' && !visit) || !await this.photoWall.isReadable(uri) ||
+            this.disposed || (visit && !visit.isCurrent())) {
+          result.success(false);
+          break;
+        }
+        if (visit) visit.register(uri, true);
+        else this.authorizePickedUri(uri);
+        result.success(true);
+        break;
+      }
       case 'normalizeEssMedia':
         result.success(await this.essMedia.normalize(call.argument('jobId') as string,
           call.argument('role') as string, call.argument('sourcePath') as string, call.argument('outputPath') as string));

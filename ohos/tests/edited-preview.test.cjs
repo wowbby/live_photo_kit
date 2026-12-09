@@ -19,7 +19,7 @@ function createPicker(t, maximum, initialUris, requestGrant, requestId, editable
     setPhotoBrowserUIElementVisibility(){}
     async setMovingPhotoState(state){ this.motionState = state; }
     replacePhotoPickerPreview(uri,path,cb){replacements.push(path);cb(null);}
-  }, PickerColorMode:{DARK:2}, PhotoBrowserUIElement:{BACK_BUTTON:1},
+  }, PickerColorMode:{LIGHT:1,DARK:2}, PhotoBrowserUIElement:{BACK_BUTTON:1},
     PhotoBrowserRange:{SELECTED_ONLY:1}, SelectMode:{SINGLE_SELECT:0,MULTI_SELECT:1}, DataType:{SET_SELECTED_URIS:'set', SET_ALBUM_URI:'album'} };
   const sessionModule = {exports:{}};
   const sessionSource = fs.readFileSync('ohos/src/main/ets/media/PhotoSourceSession.ets','utf8');
@@ -46,7 +46,7 @@ function createPicker(t, maximum, initialUris, requestGrant, requestId, editable
     if (id.endsWith('multimedia.media')) return {default:{createAVMetadataExtractor: async () => ({fetchMetadata:async()=>({duration:'1250', videoWidth:'100', videoHeight:'100'}),release:async()=>{}})}};
     if (id.endsWith('deviceInfo')) return {default:{sdkApiVersion}};
     if (id.endsWith('photoAccessHelper')) return {default:{PhotoViewMIMETypes:{IMAGE_TYPE:1}, FilterOperator:{LESS_THAN_OR_EQUAL_TO:0},
-      PhotoSubtype:{MOVING_PHOTO:3}, GridLevel:{SPACIOUS:1}, MovingPhotoBadgeStateType:{MOVING_PHOTO_ENABLED:1, MOVING_PHOTO_DISABLED:2},
+      PhotoSubtype:{MOVING_PHOTO:3}, GridLevel:{SPACIOUS:0,STANDARD:1}, MovingPhotoBadgeStateType:{MOVING_PHOTO_ENABLED:1, MOVING_PHOTO_DISABLED:2},
       getPhotoAccessHelper: () => ({requestPhotoUrisReadPermission: requestGrant, release: async () => {}})}};
     if (id.endsWith('file.fs')) return {default:{OpenMode:{READ_ONLY:0}, open:async()=>({fd:1}), stat:async()=>({size:120}), close:async()=>{}, lstatSync:fs.lstatSync,readTextSync:p=>fs.readFileSync(p,'utf8')}};
     return {default:{getUriFromPath:p=>p}};
@@ -59,6 +59,23 @@ function createPicker(t, maximum, initialUris, requestGrant, requestId, editable
   t.after(() => view.dispose());
   return {root, view, replacements, authorized, sessions};
 }
+
+test('photo wall styles only the photo grid and preserves dark preview and URI grants', t => {
+  const wall = [['photoWallAlbum', true], ['photoWallAccent', '#FF23CBD3'], ['photoWallBackground', '#FFF7F7FA']];
+  const {view, authorized} = createPicker(t, 9, [], undefined, undefined, false, 'image', wall, 26);
+  assert.equal(view.options.uiComponentColorMode, 1);
+  assert.equal(view.options.photoBrowserBackgroundColorMode, 2);
+  assert.equal(view.options.gridPinchMode.defaultGridLevel, 0);
+  assert.equal(view.options.gridMargin.left, 12);
+  assert.deepEqual(authorized, []);
+  const normal = createPicker(t, 9, [], undefined, undefined, false, 'image', [], 26).view;
+  const video = createPicker(t, 1, [], undefined, undefined, false, 'video', wall, 26).view;
+  assert.notEqual(view.options.checkBoxColor, normal.options.checkBoxColor);
+  assert.equal(video.options.checkBoxColor, normal.options.checkBoxColor);
+  const older = createPicker(t, 9, [], undefined, undefined, false, 'image', wall, 17).view;
+  assert.equal(older.options.uiComponentColorMode, undefined);
+  assert.equal(older.options.gridPinchMode, undefined);
+});
 
 test('native browser controls only the current moving photo on API 23+ and never grants URI access', async t => {
   const a = 'file://media/Photo/1', b = 'file://media/Photo/2';

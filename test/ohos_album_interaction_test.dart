@@ -29,6 +29,7 @@ class _Album {
     bool allowEditing = true,
     bool allowLivePhoto = true,
     bool grantCurrent = false,
+    bool photoWallAlbum = false,
     Future<String?> Function(String)? duration,
     Future<void> Function(List<SelectedAsset>)? confirm,
   }) async {
@@ -69,6 +70,7 @@ class _Album {
       messenger.setMockMethodCallHandler(channel, null);
     });
     bridge = _Bridge(PhotoPickerOptions(
+      photoWallAlbum: photoWallAlbum,
       embeddedInHostRoute: true,
       allowEditing: !video && allowEditing,
       allowLivePhoto: allowLivePhoto,
@@ -100,6 +102,29 @@ class _Album {
 }
 
 void main() {
+  testWidgets(
+      'photo wall list shows preview and upload, with editing accessible in preview',
+      (tester) async {
+    // This host only grants individually selected URIs through the system picker.
+    const media = MethodChannel('live_photo_kit/media');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(media,
+        (call) async => call.method == 'wallAlbumPermission' ? false : null);
+    addTearDown(() => messenger.setMockMethodCallHandler(media, null));
+    final album = _Album();
+    await album.open(tester, photoWallAlbum: true);
+    expect(find.text('选择图片'), findsOneWidget);
+    expect(find.text('预览'), findsOneWidget);
+    expect(find.textContaining('上传'), findsOneWidget);
+    expect(find.byKey(const Key('album-edit')), findsNothing);
+    await album.emit(tester, 'browserChanged', {'inPreview': true, 'uri': uri});
+    expect(find.text('照片预览'), findsOneWidget);
+    expect(find.byKey(const Key('album-edit')), findsOneWidget);
+    await album.emit(tester, 'browserChanged', {'inPreview': false});
+    expect(find.textContaining('上传'), findsOneWidget);
+    expect(find.byKey(const Key('album-edit')), findsNothing);
+  });
+
   testWidgets(
       'Harmony native browser and selected preview share the motion choice without editing',
       (tester) async {
