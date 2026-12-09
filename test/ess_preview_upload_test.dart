@@ -291,6 +291,16 @@ void main() {
     addTearDown(() => tester.binding.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, null));
     for (final flags in [
+      for (final count in [
+        0,
+        10.0,
+        1.5,
+        '9',
+        true,
+        double.nan,
+        double.infinity
+      ])
+        {'maxCount': count},
       {'allowEditing': false, 'requireCropOnConfirm': true},
       for (final bad in [null, '1', true, 0, -1, double.nan, double.infinity])
         {'maxUploadSizeMB': bad},
@@ -554,6 +564,18 @@ void main() {
       leave.complete();
       expect(await pending, {'status': 'cancelled', 'items': []});
     });
+  });
+
+  test('H5 accepts integer-valued maxCount from WebKit objects', () {
+    for (final count in [1.0, 4.0, 9.0, 9]) {
+      final options = parseEssPickerOptions({
+        'maxCount': count,
+        'mediaTypes': ['photo'],
+        'allowLivePhoto': true,
+        'defaultCropRatio': '3x4',
+      }, embeddedInHostRoute: true);
+      expect(options?.maxCount, count.toInt());
+    }
   });
 
   test('annotation tools are independent opt-ins on each H5 call', () {

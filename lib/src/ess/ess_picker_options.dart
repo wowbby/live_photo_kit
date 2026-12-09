@@ -19,7 +19,10 @@ PhotoPickerOptions? parseEssPickerOptions(Map<String, dynamic> arguments,
   final requireCrop = arguments.containsKey('requireCropOnConfirm')
       ? arguments['requireCropOnConfirm']
       : false;
-  if (maxCount is! int ||
+  // WebKit sends JavaScript numbers as doubles for object message bodies.
+  if (maxCount is! num ||
+      !maxCount.isFinite ||
+      maxCount != maxCount.truncate() ||
       types is! List ||
       types.isEmpty ||
       types.any((type) => type != 'photo' && type != 'video') ||
@@ -44,7 +47,7 @@ PhotoPickerOptions? parseEssPickerOptions(Map<String, dynamic> arguments,
           ? PhotoMediaMode.photoAndVideo
           : PhotoMediaMode.photoOnly;
   return PhotoPickerOptions(
-      maxCount: maxCount,
+      maxCount: maxCount.toInt(),
       albumMode: mode,
       defaultCropRatio: defaultRatio,
       allowLivePhoto: allowLivePhoto,
