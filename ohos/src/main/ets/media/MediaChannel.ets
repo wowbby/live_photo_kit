@@ -9,6 +9,7 @@ import image from '@ohos.multimedia.image';
 import media from '@ohos.multimedia.media';
 import window from '@ohos.window';
 import { BinaryMessenger, MethodCall, MethodCallHandler, MethodChannel, MethodResult } from '@ohos/flutter_ohos';
+import { EssMediaNormalizer } from './EssMediaNormalizer';
 import { PhotoSourceSession } from './PhotoSourceSession';
 import { PreviewSession } from './PreviewSession';
 import { videoAudioFlag, videoRotation, writeVideoCover } from './VideoFile';
@@ -70,6 +71,7 @@ export class MediaChannel implements MethodCallHandler {
   private static sequence: number = 0;
   private context: common.UIAbilityContext;
   private cameraCapture: CameraCapture;
+  private essMedia: EssMediaNormalizer;
   private channel: MethodChannel;
   // Authorization records represent previously granted URIs, not the current picker selection.
   private selected: Map<string, number> = new Map<string, number>();
@@ -89,6 +91,7 @@ export class MediaChannel implements MethodCallHandler {
   constructor(context: common.UIAbilityContext, messenger: BinaryMessenger) {
     this.context = context;
     this.cameraCapture = new CameraCapture(context);
+    this.essMedia = new EssMediaNormalizer(context);
     this.channel = new MethodChannel(messenger, 'live_photo_kit/media');
     this.channel.setMethodCallHandler(this);
   }
@@ -96,6 +99,7 @@ export class MediaChannel implements MethodCallHandler {
   dispose(): void {
     this.disposed = true;
     this.cameraCapture.dispose();
+    this.essMedia.dispose();
     this.channel.setMethodCallHandler(null);
     if (PreviewSession.result) {
       PreviewSession.error = '预览页面已关闭。';
@@ -134,6 +138,14 @@ export class MediaChannel implements MethodCallHandler {
 
   private async handle(call: MethodCall, result: MethodResult): Promise<void> {
     switch (call.method) {
+      case 'normalizeEssMedia':
+        result.success(await this.essMedia.normalize(call.argument('jobId') as string,
+          call.argument('role') as string, call.argument('sourcePath') as string, call.argument('outputPath') as string));
+        break;
+      case 'cancelEssMedia':
+        this.essMedia.cancel(call.argument('jobId') as string);
+        result.success(null);
+        break;
       case 'capturePhoto':
         try {
           result.success(await this.cameraCapture.capture(

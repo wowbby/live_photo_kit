@@ -79,6 +79,7 @@ final class LivePhotoMediaAdapter {
     // UIKit and replies are main-thread-owned; resource state is worker-owned.
     private let currentImages = CurrentAlbumImageExport()
     private let currentMedia = CurrentAlbumMediaExport()
+    private let essMedia = EssMediaNormalizer()
     // The Flutter draft owns these files. Cache their identities only so both
     // preview routes can authenticate the exact pair returned by this adapter.
     private var draftPairs: [String: CacheEntry] = [:]
@@ -112,6 +113,7 @@ final class LivePhotoMediaAdapter {
         captureCoordinator.dispose()
         currentImages.dispose()
         currentMedia.dispose()
+        essMedia.cancelAll()
         gridThumbnails.dispose()
         let callbacks = Array(activeResults.values)
         activeResults.removeAll()
@@ -147,6 +149,21 @@ final class LivePhotoMediaAdapter {
     private func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
         let args = call.arguments as? [String: Any] ?? [:]
         switch call.method {
+        case "normalizeEssMedia":
+            guard let id = args["jobId"] as? String, let role = args["role"] as? String,
+                  let source = args["sourcePath"] as? String, let output = args["outputPath"] as? String else {
+                result(error("invalid_arguments", "缺少 ESS 媒体处理参数。")); return
+            }
+            essMedia.normalize(id: id, source: URL(fileURLWithPath: source), output: URL(fileURLWithPath: output), role: role) { value in
+                switch value {
+                case .success(let disposition): result(disposition)
+                case .failure(EssMediaNormalizer.Failure.cancelled): result(self.error("cancelled", "已取消媒体处理。"))
+                case .failure: result(self.error("conversion_failed", "无法转换所选媒体格式。"))
+                }
+            }
+        case "cancelEssMedia":
+            if let id = args["jobId"] as? String { essMedia.cancel(id) }
+            result(nil)
         case "readLocalAlbumGridThumbnail":
             guard let id = args["assetId"] as? String, let pixels = args["pixelSize"] as? Int else {
                 result(nil); return

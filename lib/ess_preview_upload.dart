@@ -4,7 +4,9 @@ library;
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
+import 'package:path/path.dart' as p;
 
 import 'live_photo_kit.dart';
 import 'src/api/photo_picker.dart' show openUploadingPhotoPicker;
@@ -137,20 +139,88 @@ class EssPreviewUploader {
     if (items.isEmpty || items.length > maxCount) {
       throw const _UploadFailure('invalidSelection');
     }
-    final jobs = _uploadFiles(items);
-    if (maxUploadSizeMB != null) {
-      // The picker validated each final delivery file against its on-disk length.
-      final bytes = jobs.fold<int>(0, (total, job) => total + job.file.bytes);
-      if (bytes / (1024 * 1024) > maxUploadSizeMB) {
-        throw const PhotoUploadSizeExceeded();
-      }
-    }
-    attempt?.checkCancelled();
-    final login = _readToken();
-    final token = await (attempt?.waitFor(login) ?? login);
+    final sources = _uploadFiles(items);
+    final active = attempt ?? EssUploadAttempt();
+    active.checkCancelled();
+    final token = await active.waitFor(_readToken());
     if (token.trim().isEmpty) {
       throw const _UploadFailure('authenticationRequired');
     }
+    final directory = await Directory.systemTemp.createTemp('ess_media_');
+    try {
+      final jobs = <_PreparedUpload>[];
+      var bytes = 0;
+      // Bound peak decoder memory on older phones. Sign only after checking
+      // the size of everything that will actually be sent.
+      for (final source in sources) {
+        active.checkCancelled();
+        final job = await _prepareFile(source, directory, active);
+        jobs.add(job);
+        bytes += job.bytes;
+        if (maxUploadSizeMB != null &&
+            bytes / (1024 * 1024) > maxUploadSizeMB) {
+          throw const PhotoUploadSizeExceeded();
+        }
+      }
+      return await _uploadPrepared(items, jobs, token, active, progress);
+    } finally {
+      try {
+        await directory.delete(recursive: true);
+      } on FileSystemException {
+        // A failed cache cleanup must not invalidate a confirmed ESS upload.
+      }
+    }
+  }
+
+  static const _media = MethodChannel('live_photo_kit/media');
+
+  Future<_PreparedUpload> _prepareFile(
+      _UploadFile source, Directory directory, EssUploadAttempt active) async {
+    final file = source.file;
+    final input = File(file.path);
+    final ext = file.role == PhotoFileRole.image ? 'jpg' : 'mp4';
+    final output = File(p.join(directory.path, '${source.index}.$ext'));
+    final id = '${p.basename(directory.path)}-${source.index}-$ext';
+    try {
+      if (await input.length() != file.bytes) {
+        throw const FileSystemException('Delivery file size changed.');
+      }
+      final disposition = await active.runNativeJob(
+          () => _media.invokeMethod<String>('normalizeEssMedia', {
+                'jobId': id,
+                'sourcePath': input.path,
+                'outputPath': output.path,
+                'role': file.role.name,
+              }),
+          () => _media
+              .invokeMethod<void>('cancelEssMedia', {'jobId': id}).ignore());
+      final prepared = switch (disposition) {
+        'original' => input,
+        'converted' => output,
+        _ => throw const FormatException('Invalid media normalization result.')
+      };
+      final bytes = await prepared.length();
+      if (bytes <= 0) throw const FormatException('Empty upload file.');
+      return (
+        index: source.index,
+        role: file.role,
+        file: prepared,
+        bytes: bytes
+      );
+    } on EssUploadCancelled {
+      rethrow;
+    } catch (_) {
+      throw _UploadFailure('preparationFailed',
+          index: source.index, role: file.role.name);
+    }
+  }
+
+  Future<Map<String, Object?>> _uploadPrepared(
+      List<PhotoItem> items,
+      List<_PreparedUpload> jobs,
+      String token,
+      EssUploadAttempt attempt,
+      PhotoPreparation? progress) async {
     final output = [
       for (final item in items) <String, Object>{'kind': item.kind.name}
     ];
@@ -161,9 +231,9 @@ class EssPreviewUploader {
     _UploadFailure? firstFailure;
     try {
       await _inParallel(jobs, maxConcurrentUploads, (job) async {
-        attempt?.checkCancelled();
+        attempt.checkCancelled();
         try {
-          final uploaded = await _uploadFile(job.file, token,
+          final uploaded = await _uploadFile(job, token,
               attempt: attempt,
               onProgress: singleVideo && progress != null
                   ? (sent, total) {
@@ -175,8 +245,8 @@ class EssPreviewUploader {
                       }
                     }
                   : null);
-          attempt?.checkCancelled();
-          final role = job.file.role.name;
+          attempt.checkCancelled();
+          final role = job.role.name;
           output[job.index]['${role}Url'] = uploaded.url;
           output[job.index]['${role}ObjectId'] = uploaded.objectId;
           if (--remaining[job.index] == 0) {
@@ -188,9 +258,9 @@ class EssPreviewUploader {
           rethrow;
         } catch (_) {
           firstFailure ??= _UploadFailure('uploadFailed',
-              index: job.index, role: job.file.role.name);
+              index: job.index, role: job.role.name);
           // Release sibling PUTs immediately while the picker is still open.
-          attempt?.cancel();
+          attempt.cancel();
           throw firstFailure!;
         }
       });
@@ -202,16 +272,16 @@ class EssPreviewUploader {
     return {'status': 'success', 'items': output};
   }
 
-  Future<EssUploadedFile> _uploadFile(PhotoFile resource, String token,
+  Future<EssUploadedFile> _uploadFile(_PreparedUpload resource, String token,
       {EssUploadAttempt? attempt, void Function(int, int)? onProgress}) async {
-    final file = File(resource.path);
+    final file = resource.file;
     if (await file.length() != resource.bytes) {
       throw const FileSystemException('Delivery file size changed.');
     }
     return _transport.upload(
         file: file,
         mediaType: resource.role == PhotoFileRole.image ? '0' : '3',
-        nameExtension: mediaFileExtension(resource.mimeType)!,
+        nameExtension: resource.role == PhotoFileRole.image ? 'jpg' : 'mp4',
         accessToken: token,
         attempt: attempt,
         onProgress: onProgress);
@@ -227,6 +297,13 @@ class EssPreviewUploader {
 }
 
 Map<String, Object?> _error(String code) => {'status': 'error', 'code': code};
+
+typedef _PreparedUpload = ({
+  int index,
+  PhotoFileRole role,
+  File file,
+  int bytes
+});
 
 typedef _UploadFile = ({int index, PhotoFile file});
 
@@ -268,6 +345,7 @@ class _UploadFailure implements Exception {
         'authenticationRequired' => '请先登录，再上传所选媒体。',
         'unsupportedFormat' => '第 ${index! + 1} 项格式暂不支持，请更换后重试。',
         'incompleteResource' => '第 ${index! + 1} 项资源不完整，请重新选择。',
+        'preparationFailed' => '第 ${index! + 1} 项无法转换为可预览格式，请更换后重试。',
         'uploadFailed' => '第 ${index! + 1} 项上传失败，请重试。',
         _ => '所选媒体无效，请重新选择。',
       };

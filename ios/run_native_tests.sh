@@ -28,6 +28,10 @@ xcrun swiftc ios/Classes/CurrentAlbumImageExport.swift ios/Classes/CurrentAlbumM
   -o artifacts/ios-native-tests/current-album-image-tests
 artifacts/ios-native-tests/current-album-image-tests
 
+xcrun swiftc ios/Classes/EssMediaNormalizer.swift ios/NativeTests/EssMediaNormalizerTests.swift \
+  -o artifacts/ios-native-tests/ess-media-normalizer-tests
+artifacts/ios-native-tests/ess-media-normalizer-tests
+
 # UIKit checks run when the caller supplies a booted iOS simulator.
 if [ -n "${IOS_SIMULATOR_UDID:-}" ]; then
   sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)

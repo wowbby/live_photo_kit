@@ -38,6 +38,7 @@ import java.util.UUID
 class LivePhotoKitPlugin : FlutterPlugin, ActivityAware, PluginRegistry.ActivityResultListener {
     private lateinit var context: Context
     private var channel: MethodChannel? = null
+    private var essMedia: EssMediaNormalizer? = null
     private var captureCoordinator: CaptureCoordinator? = null
     private val importedPairs = mutableMapOf<String, String>()
     private val importedSizes = mutableMapOf<String, Long>()
@@ -73,6 +74,14 @@ class LivePhotoKitPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activity
                 val result = OwnedResult(reply)
                 pendingReplies.add(result)
                 when (call.method) {
+                    "normalizeEssMedia" -> {
+                        val normalizer = essMedia ?: EssMediaNormalizer(context).also { essMedia = it }
+                        normalizer.normalize(call, result)
+                    }
+                    "cancelEssMedia" -> {
+                        call.argument<String>("jobId")?.let { essMedia?.cancel(it) }
+                        result.success(null)
+                    }
                     "exportCurrentAlbumImage" -> worker.execute {
                         try {
                             val image = exportCurrentAlbumImage(context, call.argument("assetId"), call.argument("destinationDirectory"))
@@ -128,6 +137,8 @@ class LivePhotoKitPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activity
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        essMedia?.close()
+        essMedia = null
         captureCoordinator?.close()
         captureCoordinator = null
         importGeneration++

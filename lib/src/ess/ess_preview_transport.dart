@@ -72,6 +72,20 @@ final class EssUploadAttempt {
     _onCancel.clear();
   }
 
+  /// A native writer must release its file handles before its owner deletes
+  /// the temporary directory. Signal cancellation and await its actual exit.
+  Future<T> runNativeJob<T>(
+      Future<T> Function() start, void Function() stop) async {
+    checkCancelled();
+    _onCancel.add(stop);
+    try {
+      return await start();
+    } finally {
+      _onCancel.remove(stop);
+      checkCancelled();
+    }
+  }
+
   /// Stops waiting for an operation whose owner may be unable to cancel it.
   /// Its eventual result or error is still consumed.
   Future<T> waitFor<T>(Future<T> pending) {

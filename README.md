@@ -105,9 +105,13 @@ and standalone videos skip the crop step. Cancelling the
 crop returns to the selection. Both options take JSON booleans. Disabling
 editing while requiring a crop returns `invalidArgument` before selection.
 
-After confirmation, the uploader requests a credential for each delivery file
-using `appType=617`, its media type and its actual filename extension.
-The app keeps signing parameters and upload credentials private.
+After confirmation, the ESS uploader prepares a JPEG (`.jpg`) for each still or
+live cover and an H.264 MP4 (`.mp4`, AAC when audio is present) for each video.
+Compatible files can be reused. Other source formats are converted locally.
+Both parts of a live photo keep the same item index. The batch size limit applies
+to these prepared files, before any ESS credential request. Each request uses
+`appType=617` and the extension of the prepared file. Local picker exports keep
+their original formats.
 
 The host can set `maxConcurrentUploads` from 1 through 18. The default is 3.
 This limits concurrent files per confirmed selection. A live photo delivered

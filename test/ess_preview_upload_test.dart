@@ -28,6 +28,7 @@ class _RecordingTransport extends EssPreviewTransport {
       : super(requestUploadUrl: requestUploadUrl);
 
   final puts = <(String, String, String)>[];
+  void Function(File, EssPreviewTicket)? onFile;
   final putTickets = <EssPreviewTicket>[];
   final completedIds = <String, String>{};
   Future<void> Function(EssPreviewTicket ticket)? beforePut;
@@ -40,6 +41,7 @@ class _RecordingTransport extends EssPreviewTransport {
     EssUploadAttempt? attempt,
     void Function(int sent, int total)? onProgress,
   }) async {
+    onFile?.call(file, ticket);
     final name = file.uri.pathSegments.last;
     puts.add((name, ticket.mediaType, ticket.nameExtension));
     putTickets.add(ticket);
@@ -190,6 +192,10 @@ class _SyntheticFile extends Fake implements File {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  const mediaChannel = MethodChannel('live_photo_kit/media');
+  final messenger =
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
   late Directory root;
   late _RecordingTransport transport;
   late EssPreviewUploader uploader;
@@ -200,6 +206,16 @@ void main() {
 
   setUp(() async {
     root = await Directory.systemTemp.createTemp('ess-preview-test-');
+    messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+      if (call.method != 'normalizeEssMedia') throw MissingPluginException();
+      final source = File(call.arguments['sourcePath'] as String);
+      if (source.path.endsWith('.jpg') || source.path.endsWith('.mp4')) {
+        return 'original';
+      }
+      await File(call.arguments['outputPath'] as String).writeAsBytes([7]);
+      return 'converted';
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(mediaChannel, null));
     token = 'test-user-token';
     requests = [];
     beforeSigning = null;
@@ -225,9 +241,11 @@ void main() {
 
   // Resource bodies are synthetic. The fake PUT only records the delivery.
   PreparedPhoto media(String id, PhotoKind kind,
-      {bool edit = false, int videoBytes = 1}) {
-    final image = File('${root.path}/$id.jpg')..writeAsBytesSync([1]);
-    final video = File('${root.path}/$id.mov')
+      {bool edit = false, int videoBytes = 1, bool applePair = false}) {
+    final photoExt = applePair ? 'heic' : 'jpg';
+    final videoExt = applePair ? 'mov' : 'mp4';
+    final image = File('${root.path}/$id.$photoExt')..writeAsBytesSync([1]);
+    final video = File('${root.path}/$id.$videoExt')
       ..writeAsBytesSync(List.filled(videoBytes, 2));
     final copy = File('${root.path}/$id-edit.png')..writeAsBytesSync([3]);
     return PreparedPhoto(
@@ -255,18 +273,18 @@ void main() {
           'resources': [
             {
               'path': image.path,
-              'name': '$id.jpg',
+              'name': '$id.$photoExt',
               'role': 'originalPhoto',
-              'mimeType': 'image/jpeg',
+              'mimeType': applePair ? 'image/heic' : 'image/jpeg',
               'bytes': 1,
               'isOriginal': kind != PhotoKind.video,
             },
             if (kind != PhotoKind.still)
               {
                 'path': video.path,
-                'name': '$id.mov',
+                'name': '$id.$videoExt',
                 'role': 'pairedVideo',
-                'mimeType': 'video/quicktime',
+                'mimeType': applePair ? 'video/quicktime' : 'video/mp4',
                 'bytes': videoBytes,
                 'isOriginal': true,
               }
@@ -349,7 +367,7 @@ void main() {
       expect(result['status'], 'success');
       expect(bridge.openings, 1);
       expect(transport.puts.map((job) => job.$1),
-          unorderedEquals(['pair.jpg', 'pair.mov']));
+          unorderedEquals(['pair.jpg', 'pair.mp4']));
     });
   });
 
@@ -413,8 +431,8 @@ void main() {
             'kind': 'live',
             'imageUrl': 'https://preview.example/pair.jpg',
             'imageObjectId': transport.completedIds['pair.jpg'],
-            'videoUrl': 'https://preview.example/pair.mov',
-            'videoObjectId': transport.completedIds['pair.mov']
+            'videoUrl': 'https://preview.example/pair.mp4',
+            'videoObjectId': transport.completedIds['pair.mp4']
           },
           {
             'kind': 'still',
@@ -456,9 +474,9 @@ void main() {
               'kind': live == true ? 'live' : 'still',
               'imageUrl': 'https://preview.example/pair.jpg',
               'imageObjectId': transport.completedIds['pair.jpg'],
-              if (live == true) 'videoUrl': 'https://preview.example/pair.mov',
+              if (live == true) 'videoUrl': 'https://preview.example/pair.mp4',
               if (live == true)
-                'videoObjectId': transport.completedIds['pair.mov'],
+                'videoObjectId': transport.completedIds['pair.mp4'],
             },
           ],
         });
@@ -661,8 +679,8 @@ void main() {
             'kind': 'live',
             'imageUrl': 'https://preview.example/live-$i.jpg',
             'imageObjectId': transport.completedIds['live-$i.jpg'],
-            'videoUrl': 'https://preview.example/live-$i.mov',
-            'videoObjectId': transport.completedIds['live-$i.mov']
+            'videoUrl': 'https://preview.example/live-$i.mp4',
+            'videoObjectId': transport.completedIds['live-$i.mp4']
           }
       ]);
       expect(picked.isDisposed, isTrue);
@@ -753,18 +771,142 @@ void main() {
     expect((await result)['items'], [
       {
         'kind': 'still',
-        'imageUrl': 'https://preview.example/edited-edit.png',
-        'imageObjectId': transport.completedIds['edited-edit.png']
+        'imageUrl': 'https://preview.example/0.jpg',
+        'imageObjectId': transport.completedIds['0.jpg']
       }
     ]);
     expect(requests.single, {
       'accessToken': token,
       'appType': '617',
       'mediaType': '0',
-      'nameExtension': 'png',
+      'nameExtension': 'jpg',
       'uploadMethod': '0'
     });
-    expect(transport.puts, [('edited-edit.png', '0', 'png')]);
+    expect(transport.puts, [('0.jpg', '0', 'jpg')]);
+  });
+
+  test('Apple live photo uploads converted bytes and releases only the copies',
+      () async {
+    final received = <String, List<int>>{};
+    final paths = <String>[];
+    transport.onFile = (file, ticket) {
+      paths.add(file.path);
+      received[ticket.nameExtension] = file.readAsBytesSync();
+    };
+    final result = await uploader.chooseMediaAndUploadToEss(
+        pick: () async =>
+            selection([media('original', PhotoKind.live, applePair: true)]));
+    expect(received, {
+      'jpg': [7],
+      'mp4': [7]
+    });
+    final item = (result['items'] as List).single;
+    expect(item['kind'], 'live');
+    expect(item['imageObjectId'], isNot(item['videoObjectId']));
+    expect(paths.every((path) => !File(path).existsSync()), isTrue);
+    expect(File('${root.path}/original.heic').readAsBytesSync(), [1]);
+    expect(File('${root.path}/original.mov').readAsBytesSync(), [2]);
+  });
+
+  testWidgets('converted pair size is checked before signing either file',
+      (tester) async {
+    await tester.pumpWidget(const SizedBox());
+    final context = tester.element(find.byType(SizedBox));
+    await tester.runAsync(() async {
+      final outputs = <File>[];
+      messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+        final output = File(call.arguments['outputPath'] as String);
+        outputs.add(output);
+        await output.writeAsBytes([1, 2]);
+        return 'converted';
+      });
+      final bridge =
+          _OpenAlbum(root, [media('small', PhotoKind.live, applePair: true)],
+              (confirm, _) async {
+        await expectLater(confirm(), throwsA(isA<PhotoUploadSizeExceeded>()));
+        return false;
+      });
+      await EssPreviewUploader.withTransport(
+          transport: transport,
+          pickerBridge: bridge,
+          getAccessToken: () async => token).handleH5Call(context, {
+        'allowLivePhoto': true,
+        'maxUploadSizeMB': 3 / (1024 * 1024)
+      });
+      expect(outputs, hasLength(2));
+      expect(outputs.every((file) => !file.existsSync()), isTrue);
+      expect(requests, isEmpty);
+    });
+  });
+
+  testWidgets(
+      'cancelling native conversion waits for its writer and never signs',
+      (tester) async {
+    await tester.pumpWidget(const SizedBox());
+    final context = tester.element(find.byType(SizedBox));
+    await tester.runAsync(() async {
+      final started = Completer<void>();
+      final stopped = Completer<void>();
+      final writerDone = Completer<void>();
+      late File output;
+      late String job;
+      messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+        if (call.method == 'cancelEssMedia') {
+          expect(call.arguments['jobId'], job);
+          stopped.complete();
+          return null;
+        }
+        job = call.arguments['jobId'] as String;
+        output = File(call.arguments['outputPath'] as String);
+        await output.writeAsBytes([1]);
+        started.complete();
+        await writerDone.future;
+        throw PlatformException(code: 'cancelled');
+      });
+      final bridge =
+          _OpenAlbum(root, [media('cancel', PhotoKind.live, applePair: true)],
+              (confirm, progress) async {
+        final pending = confirm();
+        await started.future.timeout(const Duration(seconds: 3));
+        progress.cancel();
+        await stopped.future.timeout(const Duration(seconds: 3));
+        expect(output.existsSync(), isTrue);
+        writerDone.complete();
+        await expectLater(pending, throwsA(isA<PhotoPreparationCancelled>()));
+        expect(output.parent.existsSync(), isFalse);
+        return false;
+      });
+      final result = await EssPreviewUploader.withTransport(
+              transport: transport,
+              pickerBridge: bridge,
+              getAccessToken: () async => token)
+          .handleH5Call(context, {'allowLivePhoto': true});
+      expect(result['status'], 'cancelled');
+      expect(requests, isEmpty);
+    });
+  });
+
+  test(
+      'a failed paired video conversion leaves its image unsigned and the source intact',
+      () async {
+    late File partial;
+    messenger.setMockMethodCallHandler(mediaChannel, (call) async {
+      if (call.arguments['role'] == 'image') return 'original';
+      partial = File(call.arguments['outputPath'] as String);
+      await partial.writeAsBytes([9]);
+      throw PlatformException(code: 'incompatible_video');
+    });
+    final result = await uploader.chooseMediaAndUploadToEss(
+        pick: () async => selection([media('bad', PhotoKind.live)]));
+    expect(result, {
+      'status': 'error',
+      'code': 'preparationFailed',
+      'index': 0,
+      'role': 'video'
+    });
+    expect(requests, isEmpty);
+    expect(partial.parent.existsSync(), isFalse);
+    expect(File('${root.path}/bad.mp4').existsSync(), isTrue);
   });
 
   test('mixed selection retains picker order and omits standalone video cover',
@@ -779,8 +921,8 @@ void main() {
     expect(result['items'], [
       {
         'kind': 'video',
-        'videoUrl': 'https://preview.example/first.mov',
-        'videoObjectId': transport.completedIds['first.mov']
+        'videoUrl': 'https://preview.example/first.mp4',
+        'videoObjectId': transport.completedIds['first.mp4']
       },
       {
         'kind': 'still',
@@ -791,8 +933,8 @@ void main() {
         'kind': 'live',
         'imageUrl': 'https://preview.example/third.jpg',
         'imageObjectId': transport.completedIds['third.jpg'],
-        'videoUrl': 'https://preview.example/third.mov',
-        'videoObjectId': transport.completedIds['third.mov']
+        'videoUrl': 'https://preview.example/third.mp4',
+        'videoObjectId': transport.completedIds['third.mp4']
       }
     ]);
     expect(transport.puts, hasLength(4));
@@ -820,7 +962,7 @@ void main() {
     expect(live['imageObjectId'],
         transport.putTickets.singleWhere((t) => t.mediaType == '0').objectId);
     expect(live['imageUrl'], 'https://preview.example/a.jpg');
-    expect(live['videoUrl'], 'https://preview.example/a.mov');
+    expect(live['videoUrl'], 'https://preview.example/a.mp4');
     expect(requests.where((r) => r['mediaType'] == '0'), hasLength(1));
     expect(requests.where((r) => r['mediaType'] == '3'), hasLength(2));
     expect(transport.puts.where((p) => p.$2 == '0'), hasLength(1));
@@ -863,11 +1005,11 @@ void main() {
     };
     final result = await serial.chooseMediaAndUploadToEss(
         pick: () async => selection([media('pair', PhotoKind.live)]));
-    expect(requests.map((p) => p['nameExtension']), ['jpg', 'mov']);
+    expect(requests.map((p) => p['nameExtension']), ['jpg', 'mp4']);
     expect(transport.puts, [
       ('pair.jpg', '0', 'jpg'),
-      ('pair.mov', '3', 'mov'),
-      ('pair.mov', '3', 'mov'),
+      ('pair.mp4', '3', 'mp4'),
+      ('pair.mp4', '3', 'mp4'),
     ]);
     expect(transport.putTickets.last, same(transport.putTickets[1]));
     expect(result, {
@@ -877,8 +1019,8 @@ void main() {
           'kind': 'live',
           'imageUrl': 'https://preview.example/pair.jpg',
           'imageObjectId': transport.completedIds['pair.jpg'],
-          'videoUrl': 'https://preview.example/pair.mov',
-          'videoObjectId': transport.completedIds['pair.mov']
+          'videoUrl': 'https://preview.example/pair.mp4',
+          'videoObjectId': transport.completedIds['pair.mp4']
         }
       ],
     });
@@ -893,7 +1035,7 @@ void main() {
       }
     };
     transport.beforePut = (ticket) async {
-      if (ticket.nameExtension == 'mov' && ++videoPuts == 1) {
+      if (ticket.nameExtension == 'mp4' && ++videoPuts == 1) {
         throw const EssPreviewPutNotStarted();
       }
     };
@@ -906,17 +1048,17 @@ void main() {
           'kind': 'live',
           'imageUrl': 'https://preview.example/both.jpg',
           'imageObjectId': transport.completedIds['both.jpg'],
-          'videoUrl': 'https://preview.example/both.mov',
-          'videoObjectId': transport.completedIds['both.mov']
+          'videoUrl': 'https://preview.example/both.mp4',
+          'videoObjectId': transport.completedIds['both.mp4']
         }
       ]
     });
     expect(requests.map((p) => p['nameExtension']),
-        unorderedEquals(['jpg', 'jpg', 'mov']));
+        unorderedEquals(['jpg', 'jpg', 'mp4']));
     expect(transport.puts.map((p) => p.$1),
-        unorderedEquals(['both.jpg', 'both.mov', 'both.mov']));
+        unorderedEquals(['both.jpg', 'both.mp4', 'both.mp4']));
     final videoTickets =
-        transport.putTickets.where((t) => t.nameExtension == 'mov').toList();
+        transport.putTickets.where((t) => t.nameExtension == 'mp4').toList();
     expect(videoTickets.last, same(videoTickets.first));
   });
 
@@ -1000,7 +1142,7 @@ void main() {
               .upload(
                   file: _SyntheticFile(),
                   mediaType: '3',
-                  nameExtension: 'mov',
+                  nameExtension: 'mp4',
                   accessToken: token),
           createHttpClient: (_) => client);
       await expectLater(
