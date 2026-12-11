@@ -44,7 +44,7 @@ On iOS, `PhotoPicker.pickVideoAssetId` selects a single Photos identifier for ca
 
 ## H5 temporary ESS preview uploads
 
-Register `chooseMediaAndUploadToEss` in the host WebView and forward the
+Register `baseChooseMediaAndUploadToEss` in the host WebView and forward the
 decoded arguments to the optional uploader. The host supplies its current
 session token and a signed GET to `/api/file/requrl`. Return the decoded ESS
 credential response from that GET, after verifying it in the host.
@@ -71,6 +71,7 @@ tools for each call.
 ```json
 {
   "maxCount": 2,
+  "appType": "617",
   "mediaTypes": ["photo", "video"],
   "allowLivePhoto": true,
   "allowEditing": true,
@@ -84,6 +85,7 @@ Optional H5 settings for a single visit:
 
 | Option | Values and behavior |
 | --- | --- |
+| `appType` | Optional ESS application type for this call. Omit it or pass `null` to use `"617"`. Pass a nonempty string or a nonnegative whole JSON number. ESS receives a string. |
 | `maxUploadSizeMB` | Positive finite JSON number, including fractions. One MB is 1,048,576 bytes. The limit applies to the sum of the final delivery files, including both parts of each retained live photo. Equality is allowed. Omit for unlimited upload size. An oversized selection stays open for revision before requesting ESS credentials. |
 | `defaultCropRatio` | One of `original`, `1x1`, `4x3`, `3x4`, `16x9`. A new photo-wall edit starts at this ratio, defaulting to 3:4. Reopening an edit restores its saved framing. Tap the 3:4 or 4:3 label or its icon to switch ratios. Drag inside the crop to move it, or drag an edge or corner to resize proportionally. The rightmost button undoes one edit and is disabled when the history is empty. |
 | `allowDoodle`, `allowText` | Independent JSON booleans, both default to `false`. Enable the drawing or text button for this visit. Editing must be enabled for the buttons to appear. |
@@ -109,9 +111,9 @@ After confirmation, the ESS uploader prepares a JPEG (`.jpg`) for each still or
 live cover and an H.264 MP4 (`.mp4`, AAC when audio is present) for each video.
 Compatible files can be reused. Other source formats are converted locally.
 Both parts of a live photo keep the same item index. The batch size limit applies
-to these prepared files, before any ESS credential request. Each request uses
-`appType=617` and the extension of the prepared file. Local picker exports keep
-their original formats.
+to these prepared files, before any ESS credential request. Each request,
+including a retry, uses the call's `appType` and the extension of the prepared
+file. Local picker exports keep their original formats.
 
 The host can set `maxConcurrentUploads` from 1 through 18. The default is 3.
 This limits concurrent files per confirmed selection. A live photo delivered

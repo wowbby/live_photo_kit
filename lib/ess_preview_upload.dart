@@ -60,7 +60,9 @@ class EssPreviewUploader {
         onAlbumWillClose: onAlbumWillClose,
         uploadIndicatorBuilder: uploadIndicatorBuilder);
     final maxUploadSizeMB = arguments['maxUploadSizeMB'];
+    final appType = _parseAppType(arguments['appType']);
     if (options == null ||
+        appType == null ||
         (arguments.containsKey('maxUploadSizeMB') &&
             (maxUploadSizeMB is! num ||
                 !maxUploadSizeMB.isFinite ||
@@ -83,6 +85,7 @@ class EssPreviewUploader {
         try {
           progress.checkCancelled();
           final result = await _uploadItems(items, options.maxCount,
+              appType: appType,
               attempt: attempt,
               progress: progress,
               maxUploadSizeMB: maxUploadSizeMB);
@@ -136,7 +139,8 @@ class EssPreviewUploader {
   }
 
   Future<Map<String, Object?>> _uploadItems(List<PhotoItem> items, int maxCount,
-      {EssUploadAttempt? attempt,
+      {String appType = EssPreviewTransport.defaultAppType,
+      EssUploadAttempt? attempt,
       PhotoPreparation? progress,
       num? maxUploadSizeMB}) async {
     if (items.isEmpty || items.length > maxCount) {
@@ -165,7 +169,8 @@ class EssPreviewUploader {
           throw const PhotoUploadSizeExceeded();
         }
       }
-      return await _uploadPrepared(items, jobs, token, active, progress);
+      return await _uploadPrepared(
+          items, jobs, token, appType, active, progress);
     } finally {
       try {
         await directory.delete(recursive: true);
@@ -222,6 +227,7 @@ class EssPreviewUploader {
       List<PhotoItem> items,
       List<_PreparedUpload> jobs,
       String token,
+      String appType,
       EssUploadAttempt attempt,
       PhotoPreparation? progress) async {
     final output = [
@@ -237,6 +243,7 @@ class EssPreviewUploader {
         attempt.checkCancelled();
         try {
           final uploaded = await _uploadFile(job, token,
+              appType: appType,
               attempt: attempt,
               onProgress: singleVideo && progress != null
                   ? (sent, total) {
@@ -276,7 +283,9 @@ class EssPreviewUploader {
   }
 
   Future<EssUploadedFile> _uploadFile(_PreparedUpload resource, String token,
-      {EssUploadAttempt? attempt, void Function(int, int)? onProgress}) async {
+      {required String appType,
+      EssUploadAttempt? attempt,
+      void Function(int, int)? onProgress}) async {
     final file = resource.file;
     if (await file.length() != resource.bytes) {
       throw const FileSystemException('Delivery file size changed.');
@@ -286,6 +295,7 @@ class EssPreviewUploader {
         mediaType: resource.role == PhotoFileRole.image ? '0' : '3',
         nameExtension: resource.role == PhotoFileRole.image ? 'jpg' : 'mp4',
         accessToken: token,
+        appType: appType,
         attempt: attempt,
         onProgress: onProgress);
   }
@@ -300,6 +310,18 @@ class EssPreviewUploader {
 }
 
 Map<String, Object?> _error(String code) => {'status': 'error', 'code': code};
+
+String? _parseAppType(Object? value) {
+  if (value == null) return EssPreviewTransport.defaultAppType;
+  if (value is String) {
+    final id = value.trim();
+    return id.isEmpty ? null : id;
+  }
+  if (value is num && value.isFinite && value >= 0 && value == value.toInt()) {
+    return value.toInt().toString();
+  }
+  return null;
+}
 
 typedef _PreparedUpload = ({
   int index,

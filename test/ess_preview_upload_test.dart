@@ -322,6 +322,8 @@ void main() {
       {'allowEditing': false, 'requireCropOnConfirm': true},
       for (final bad in [null, '1', true, 0, -1, double.nan, double.infinity])
         {'maxUploadSizeMB': bad},
+      for (final bad in ['', '  ', false, -1, 1.5, double.infinity, {}])
+        {'appType': bad},
       for (final key in [
         'allowLivePhoto',
         'allowEditing',
@@ -335,6 +337,46 @@ void main() {
     }
     expect(albumCalls, 0);
     expect(requests, isEmpty);
+  });
+
+  testWidgets('H5 appType applies to both live resources and their retries',
+      (tester) async {
+    await tester.pumpWidget(const SizedBox());
+    final context = tester.element(find.byType(SizedBox));
+    await tester.runAsync(() async {
+      final bridge =
+          _OpenAlbum(root, [media('pair', PhotoKind.live)], (confirm, _) async {
+        await confirm();
+        return true;
+      });
+      final handler = EssPreviewUploader.withTransport(
+          transport: transport,
+          pickerBridge: bridge,
+          getAccessToken: () async => token);
+      for (final (arguments, expected) in <(Map<String, dynamic>, String)>[
+        ({'appType': ' 00619 '}, '00619'),
+        ({}, '617'),
+        ({'appType': 620}, '620'),
+        ({'appType': 621.0}, '621'),
+        ({'appType': null}, '617'),
+      ]) {
+        requests.clear();
+        var retryVideo = true;
+        beforeSigning = (params) async {
+          if (params['mediaType'] == '3' && retryVideo) {
+            retryVideo = false;
+            throw const EssPreviewTicketRequestTransient();
+          }
+        };
+        final result = await handler
+            .handleH5Call(context, {...arguments, 'allowLivePhoto': true});
+        expect(result['status'], 'success');
+        expect(
+            requests.map((p) => (p['mediaType'], p['appType'])),
+            unorderedEquals(
+                [('0', expected), ('3', expected), ('3', expected)]));
+      }
+    });
   });
 
   testWidgets(

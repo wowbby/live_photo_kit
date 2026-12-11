@@ -115,7 +115,7 @@ class EssPreviewTransport {
       this.uploadIdleTimeout = const Duration(minutes: 3)});
 
   final EssUploadUrlRequester requestUploadUrl;
-  static const String appType = '617';
+  static const String defaultAppType = '617';
   static const _connectTimeout = Duration(seconds: 10);
   final Duration uploadIdleTimeout;
   static final _jitter = Random();
@@ -126,6 +126,7 @@ class EssPreviewTransport {
     required String mediaType,
     required String nameExtension,
     required String accessToken,
+    String appType = defaultAppType,
     EssUploadAttempt? attempt,
     void Function(int sent, int total)? onProgress,
   }) async {
@@ -136,6 +137,7 @@ class EssPreviewTransport {
       try {
         active.checkCancelled();
         ticket ??= await active.waitFor<EssPreviewTicket>(requestTicket(
+            appType: appType,
             mediaType: mediaType,
             nameExtension: nameExtension,
             accessToken: accessToken));
@@ -160,6 +162,7 @@ class EssPreviewTransport {
 
   /// Requires the actual extension and media type that this ticket will upload.
   Future<EssPreviewTicket> requestTicket({
+    String appType = defaultAppType,
     required String mediaType,
     required String nameExtension,
     required String accessToken,
