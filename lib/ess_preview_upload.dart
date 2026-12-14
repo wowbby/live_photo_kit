@@ -88,6 +88,7 @@ class EssPreviewUploader {
               appType: appType,
               attempt: attempt,
               progress: progress,
+              trackPhotoBytes: options.photoWallAlbum,
               maxUploadSizeMB: maxUploadSizeMB);
           progress.checkCancelled();
           confirmed = result;
@@ -142,6 +143,7 @@ class EssPreviewUploader {
       {String appType = EssPreviewTransport.defaultAppType,
       EssUploadAttempt? attempt,
       PhotoPreparation? progress,
+      bool trackPhotoBytes = false,
       num? maxUploadSizeMB}) async {
     if (items.isEmpty || items.length > maxCount) {
       throw const _UploadFailure('invalidSelection');
@@ -170,7 +172,8 @@ class EssPreviewUploader {
         }
       }
       return await _uploadPrepared(
-          items, jobs, token, appType, active, progress);
+          items, jobs, token, appType, active, progress,
+          photoBytes: trackPhotoBytes ? bytes : null);
     } finally {
       try {
         await directory.delete(recursive: true);
@@ -229,29 +232,38 @@ class EssPreviewUploader {
       String token,
       String appType,
       EssUploadAttempt attempt,
-      PhotoPreparation? progress) async {
+      PhotoPreparation? progress,
+      {required int? photoBytes}) async {
     final output = [
       for (final item in items) <String, Object>{'kind': item.kind.name}
     ];
     final remaining = [for (final item in items) item.deliveryFiles.length];
     final singleVideo =
         items.length == 1 && items.first.kind == PhotoKind.video;
+    var bytesSent = 0;
     var completed = 0;
     _UploadFailure? firstFailure;
     try {
       await _inParallel(jobs, maxConcurrentUploads, (job) async {
         attempt.checkCancelled();
+        var previousSent = 0;
         try {
           final uploaded = await _uploadFile(job, token,
               appType: appType,
               attempt: attempt,
-              onProgress: singleVideo && progress != null
+              onProgress: (singleVideo || photoBytes != null) &&
+                      progress != null
                   ? (sent, total) {
                       if (total > 0) {
-                        // The storage callback confirms the last percent.
+                        // Concurrent PUTs report cumulative bytes per file.
+                        // A retry starts at zero and replaces its earlier count.
+                        bytesSent += sent - previousSent;
+                        previousSent = sent;
+                        // Only ESS can confirm the last percent.
                         progress.reportUpload(
                             completed: completed,
-                            percent: (sent * 100 ~/ total).clamp(0, 99));
+                            percent: (bytesSent * 100 ~/ (photoBytes ?? total))
+                                .clamp(0, 99));
                       }
                     }
                   : null);

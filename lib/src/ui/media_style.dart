@@ -147,14 +147,18 @@ class CancelPickerConfirmation extends StatelessWidget {
 }
 
 /// Keeps the full picker mounted behind its modal upload feedback. Wrap the
-/// whole page, including its app bar, so the card is centered on the screen.
+/// whole page, including its app bar, so the barrier covers every control.
 class UploadConfirmationLayer extends StatelessWidget {
+  static const wallRadius = 20.0;
+  static const wallScrimArgb = 0x80000000;
+
   const UploadConfirmationLayer({
     super.key,
     required this.child,
     required this.progress,
     required this.ownsConfirmation,
     required this.onCancel,
+    this.photoWall = false,
     this.indicatorBuilder,
     this.cardBoundsKey,
   });
@@ -162,6 +166,7 @@ class UploadConfirmationLayer extends StatelessWidget {
   final Widget child;
   final PhotoPreparation progress;
   final bool ownsConfirmation;
+  final bool photoWall;
   final VoidCallback onCancel;
   final WidgetBuilder? indicatorBuilder;
   final GlobalKey? cardBoundsKey;
@@ -181,13 +186,16 @@ class UploadConfirmationLayer extends StatelessWidget {
                 child: ExcludeSemantics(excluding: visible, child: page!),
               ),
               if (visible) ...[
-                const ModalBarrier(
-                  key: Key('picker-upload-overlay'),
-                  color: Colors.black38,
+                ModalBarrier(
+                  key: const Key('picker-upload-overlay'),
+                  color:
+                      photoWall ? const Color(wallScrimArgb) : Colors.black38,
                   dismissible: false,
                   barrierSemanticsDismissible: false,
                 ),
-                Center(
+                Align(
+                  alignment:
+                      photoWall ? const Alignment(0, -.2) : Alignment.center,
                   child: Padding(
                     // Symmetric clearance keeps the visual center even on devices
                     // with a deeper top inset or a side cutout in landscape.
@@ -196,12 +204,18 @@ class UploadConfirmationLayer extends StatelessWidget {
                       vertical: math.max(padding.top, padding.bottom),
                     ),
                     child: SingleChildScrollView(
-                      child: _UploadConfirmationCard(
-                        progress: progress,
-                        onCancel: onCancel,
-                        indicatorBuilder: indicatorBuilder,
-                        cardBoundsKey: cardBoundsKey,
-                      ),
+                      child: photoWall
+                          ? _PhotoWallUploadCard(
+                              progress: progress,
+                              onCancel: onCancel,
+                              cardBoundsKey: cardBoundsKey,
+                            )
+                          : _UploadConfirmationCard(
+                              progress: progress,
+                              onCancel: onCancel,
+                              indicatorBuilder: indicatorBuilder,
+                              cardBoundsKey: cardBoundsKey,
+                            ),
                     ),
                   ),
                 ),
@@ -210,6 +224,92 @@ class UploadConfirmationLayer extends StatelessWidget {
           );
         },
       );
+}
+
+class _PhotoWallUploadCard extends StatelessWidget {
+  const _PhotoWallUploadCard({
+    required this.progress,
+    required this.onCancel,
+    this.cardBoundsKey,
+  });
+
+  final PhotoPreparation progress;
+  final VoidCallback onCancel;
+  final GlobalKey? cardBoundsKey;
+
+  @override
+  Widget build(BuildContext context) {
+    const ink = Color(0xff1a1a1a);
+    final cancelling = progress.isCancelled;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+      child: SizedBox(
+        key: const Key('picker-upload-card'),
+        width: 281,
+        child: Material(
+          key: cardBoundsKey,
+          color: Colors.white,
+          borderRadius:
+              BorderRadius.circular(UploadConfirmationLayer.wallRadius),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 32, 24, 24),
+                child: Column(children: [
+                  Text(cancelling ? '正在取消…' : '正在上传',
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                          fontSize: 16,
+                          height: 22 / 16,
+                          color: ink,
+                          fontWeight: FontWeight.w500)),
+                  const SizedBox(height: 16),
+                  Semantics(
+                    liveRegion: true,
+                    child: Text('${progress.uploaded}/${progress.total}',
+                        style: const TextStyle(
+                            fontSize: 14, height: 20 / 14, color: ink)),
+                  ),
+                  const SizedBox(height: 14),
+                  LinearProgressIndicator(
+                    value: progress.uploadFraction,
+                    minHeight: 12,
+                    borderRadius: BorderRadius.circular(6),
+                    backgroundColor: const Color(0xfff5f5f5),
+                    color: const Color(0xff16dce0),
+                  ),
+                ]),
+              ),
+              DecoratedBox(
+                decoration: const BoxDecoration(
+                    border: Border(
+                        top: BorderSide(color: Color(0xffe6e6e6), width: .5))),
+                child: TextButton(
+                  key: const Key('picker-cancel-upload'),
+                  onPressed: cancelling ? null : onCancel,
+                  style: TextButton.styleFrom(
+                    foregroundColor: const Color(0xff666666),
+                    disabledForegroundColor: const Color(0xffaaaaaa),
+                    minimumSize: const Size(0, 50),
+                    shape: const RoundedRectangleBorder(),
+                  ),
+                  child: const Text('取消上传',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                          fontSize: 17,
+                          height: 24 / 17,
+                          fontWeight: FontWeight.w400)),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 class _UploadConfirmationCard extends StatelessWidget {

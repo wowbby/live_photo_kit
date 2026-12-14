@@ -1135,6 +1135,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       ),
     );
     return UploadConfirmationLayer(
+      photoWall: _photoWall,
       ownsConfirmation: _submitting,
       progress: widget.bridge.preparation,
       indicatorBuilder: widget.bridge.options.uploadIndicatorBuilder,

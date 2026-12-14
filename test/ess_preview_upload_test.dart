@@ -551,6 +551,56 @@ void main() {
   });
 
   testWidgets(
+      'photo wall tracks both live files but counts only confirmed items',
+      (tester) async {
+    await tester.pumpWidget(const SizedBox());
+    final context = tester.element(find.byType(SizedBox));
+    await tester.runAsync(() async {
+      final written = <void Function(int, int)>[];
+      final ready = Completer<void>();
+      final acknowledge = Completer<void>();
+      transport.writeBody = (progress) {
+        written.add(progress!);
+        if (written.length == 2) ready.complete();
+      };
+      transport.beforePut = (_) => acknowledge.future;
+      final bridge =
+          _OpenAlbum(root, [media('pair', PhotoKind.live, videoBytes: 3)],
+              (confirm, progress) async {
+        final values = <(int, double)>[];
+        progress.addListener(() {
+          if (progress.isUploading) {
+            values.add((progress.uploaded, progress.uploadFraction));
+          }
+        });
+        final upload = confirm();
+        await ready.future.timeout(const Duration(seconds: 3));
+        final image =
+            written[transport.puts.indexWhere((job) => job.$2 == '0')];
+        final video =
+            written[transport.puts.indexWhere((job) => job.$2 == '3')];
+        video(1, 3);
+        image(1, 1);
+        video(2, 3);
+        video(3, 3);
+        expect(values, [(0, 0.0), (0, .25), (0, .5), (0, .75), (0, .99)]);
+        acknowledge.complete();
+        await upload;
+        expect(values.last, (1, 1.0));
+        return true;
+      });
+      final result = await EssPreviewUploader.withTransport(
+          transport: transport,
+          pickerBridge: bridge,
+          getAccessToken: () async => token).handleH5Call(context, {
+        'mediaTypes': ['photo'],
+        'allowLivePhoto': true
+      });
+      expect(result['status'], 'success');
+    });
+  });
+
+  testWidgets(
       'a single video shows bytes written and waits for ESS to reach 100%',
       (tester) async {
     await tester.pumpWidget(const SizedBox());

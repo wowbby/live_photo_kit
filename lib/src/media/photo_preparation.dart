@@ -11,6 +11,13 @@ class PhotoPreparation extends ChangeNotifier {
   bool isUploading = false;
   int _uploaded = 0;
   int? _percent;
+  int get uploaded => _uploaded;
+  double get uploadFraction {
+    if (!isActive) return 0;
+    if (_uploaded == total) return 1;
+    return _percent == null ? _uploaded / total : _percent! / 100;
+  }
+
   Future<void>? get whenCancelled => _cancelled?.future;
   bool get isActive => total > 0;
   String get label {
@@ -42,8 +49,7 @@ class PhotoPreparation extends ChangeNotifier {
   void reportUpload({required int completed, int? percent}) {
     if (!isActive || !isUploading || isCancelled) return;
     final count = completed.clamp(_uploaded, total);
-    final value =
-        total == 1 && percent != null ? percent.clamp(0, 100) : _percent;
+    final value = percent?.clamp(0, 100) ?? _percent;
     if (count == _uploaded && value == _percent) return;
     _uploaded = count;
     _percent = value;

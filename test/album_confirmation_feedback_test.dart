@@ -101,8 +101,8 @@ Finder get spinner => find.byKey(const Key('picker-confirm-spinner'));
 Finder get cancel => find.byKey(const Key('picker-cancel-confirmation'));
 
 void main() {
-  testWidgets(
-      'centered upload remains cancellable in short landscape with large text',
+  final photoWall = ValueVariant<bool>({false, true});
+  testWidgets('upload remains cancellable in short landscape with large text',
       (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(520, 180);
@@ -117,6 +117,7 @@ void main() {
             textScaler: const TextScaler.linear(2.0),
           ),
           child: UploadConfirmationLayer(
+            photoWall: photoWall.currentValue!,
             cardBoundsKey: measured,
             ownsConfirmation: true,
             progress: preparation,
@@ -133,7 +134,7 @@ void main() {
     await tester.tap(control);
     expect(preparation.isCancelled, isTrue);
     expect(tester.takeException(), isNull);
-  });
+  }, variant: photoWall);
 
   testWidgets(
       'upload leaves the selected tile in place across progress, back and retry',

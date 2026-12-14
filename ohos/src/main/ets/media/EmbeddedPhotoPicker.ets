@@ -38,6 +38,7 @@ class PhotoPickerViewport {
   visible: boolean = false;
 
   interactive: boolean = true;
+  cardScrim: string = '#61000000';
   // SVG clip commands use physical px, just like the Flutter viewport.
   cardCutout: string = '';
 
@@ -623,6 +624,8 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     }
     const interactive = call.argument('interactive') !== false;
     this.viewport = new PhotoPickerViewport(left, top, width, height, visible, interactive);
+    const cardScrim = call.argument('cardScrim') as string | null;
+    if (typeof cardScrim === 'string') this.viewport.cardScrim = cardScrim;
     this.viewport.setCard(call.argument('cardLeft') as number, call.argument('cardTop') as number,
       call.argument('cardWidth') as number, call.argument('cardHeight') as number,
       call.argument('cardRadius') as number);
@@ -698,8 +701,8 @@ export struct EmbeddedPhotoPickerOverlay {
         EmbeddedPhotoPicker({ view: view })
       }, (view: EmbeddedPhotoPickerView) => view.overlayOwner)
       if (this.viewport.cardCutout.length > 0) {
-        // Flutter draws the same black38 scrim over the surrounding app chrome.
-        Blank().width('100%').height('100%').backgroundColor('#61000000')
+        // Match Flutter's modal barrier on the surrounding app chrome.
+        Blank().width('100%').height('100%').backgroundColor(this.viewport.cardScrim)
       }
     }
     .width(px2vp(this.viewport.width))

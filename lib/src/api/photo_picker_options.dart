@@ -72,7 +72,7 @@ class PhotoPickerOptions {
   /// Use the current still rendition, as displayed by the system album.
   final bool currentAlbumImages;
 
-  /// Host loading artwork shown at 28 logical pixels during in-picker uploads.
+  /// Spinner for standard uploads. The photo wall uses its own progress bar.
   final WidgetBuilder? uploadIndicatorBuilder;
 
   /// Use the current Photos rendition for stills, paired Live Photos and videos.

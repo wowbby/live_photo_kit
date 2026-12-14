@@ -8,6 +8,7 @@ import 'package:live_photo_kit/src/api/photo_picker_options.dart';
 import 'package:live_photo_kit/src/ess/ess_picker_options.dart';
 import 'package:live_photo_kit/src/media/media_asset.dart';
 import 'package:live_photo_kit/src/media/media_bridge.dart';
+import 'package:live_photo_kit/src/media/photo_preparation.dart';
 import 'package:live_photo_kit/src/ui/photo_wall_album_style.dart';
 import 'package:live_photo_kit/src/ui/photo_wall_grid_marks.dart';
 
@@ -234,9 +235,24 @@ void main() {
       'mediaTypes': ['photo'],
       'allowLivePhoto': true,
       'allowEditing': true,
-    }, embeddedInHostRoute: true)!;
-    final result = bridge.withEditDirectory(Directory.systemTemp,
-        () => bridge.pick(context, const [], maxAssets: 4),
+    },
+        embeddedInHostRoute: true,
+        uploadIndicatorBuilder: (_) => const Text('host spinner'))!;
+    var attempts = 0;
+    final result = bridge.withEditDirectory(
+        Directory.systemTemp,
+        () => bridge.pick(context, const [], maxAssets: 4,
+                onConfirm: (items) async {
+              if (++attempts > 1) return;
+              final progress = bridge.preparation
+                ..begin(items.length, uploading: true);
+              try {
+                await progress.whenCancelled;
+                throw const PhotoPreparationCancelled();
+              } finally {
+                progress.finish();
+              }
+            }),
         options: options);
     await tester.pumpAndSettle();
 
@@ -312,6 +328,37 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('上传（2）'));
     await tester.pumpAndSettle();
+    final card = find.byKey(const Key('picker-upload-card'));
+    final bounds = tester.getRect(card);
+    expect(bounds.width, 281);
+    expect(bounds.height, closeTo(190, .01));
+    expect(bounds.center.dx, 187.5);
+    expect(bounds.top, closeTo(250, 2));
+    expect(find.text('正在上传'), findsOneWidget);
+    expect(find.text('host spinner'), findsNothing);
+    expect(find.text('0/2'), findsOneWidget);
+    final bar = find.descendant(
+        of: card, matching: find.byType(LinearProgressIndicator));
+    expect(tester.getSize(bar), const Size(233, 12));
+    expect(tester.getTopLeft(bar).dx, bounds.left + 24);
+    expect(tester.getTopLeft(bar).dy, closeTo(bounds.top + 104, .01));
+    expect(tester.widget<LinearProgressIndicator>(bar).value, 0);
+    bridge.preparation.reportUpload(completed: 1);
+    await tester.pump();
+    expect(find.text('1/2'), findsOneWidget);
+    expect(tester.widget<LinearProgressIndicator>(bar).value, .5);
+    await tester.tapAt(const Offset(32, 90));
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(tester.getRect(card), bounds);
+    final cancel = find.byKey(const Key('picker-cancel-upload'));
+    expect(tester.getSize(cancel), const Size(281, 50));
+    await tester.tapAt(tester.getTopLeft(cancel) + const Offset(24, 25));
+    await tester.pumpAndSettle();
+    expect(card, findsNothing);
+    await tester.tap(find.text('上传（2）'));
+    await tester.pumpAndSettle();
+    expect(attempts, 2);
     expect((await result)!.map((asset) => asset.id),
         [library.id(3), library.id(1)]);
   },

@@ -138,12 +138,12 @@ photo in the picker or switching off motion there delivers the confirmed still.
 
 A still item contains `kind: "still"`, `imageUrl`, and `imageObjectId`. In the photo-wall image
 picker, “完成” returns from preview to the album with the current selection. Tapping “上传”
-in the album starts the upload. With `handleH5Call`, the page that starts the upload
-shows a centered “正在上传…” overlay while the
-files are prepared and uploaded. Multiple selections show completed media
-items, counting a live photo after both files succeed. A single video shows
-the percentage written and reaches 100% when ESS confirms success. The host
-can pass its own spinner through `uploadIndicatorBuilder`.
+in the album starts the upload. The photo wall shows “正在上传” with a completed
+item count and a progress bar based on bytes written across all prepared files.
+A live photo counts once after both files succeed. The bar reaches 100% only
+after ESS confirms the entire selection. Video and mixed pickers still use
+the host spinner supplied via `uploadIndicatorBuilder`. A single video shows
+the percentage written and reaches 100% when ESS confirms success.
 
 Cancelling the upload or encountering a file error leaves the selection and
 edits available for another confirmation. The original H5 call stays pending.

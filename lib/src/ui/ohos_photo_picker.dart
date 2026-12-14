@@ -351,7 +351,11 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
           'cardTop': cutout.top * scale,
           'cardWidth': cutout.width * scale,
           'cardHeight': cutout.height * scale,
-          'cardRadius': 13 * scale,
+          'cardRadius': _isWallAlbum
+              ? UploadConfirmationLayer.wallRadius * scale
+              : 13 * scale,
+          if (_isWallAlbum)
+            'cardScrim': _arkColor(UploadConfirmationLayer.wallScrimArgb),
         },
       };
       if (_lastViewport != null &&
@@ -1163,13 +1167,23 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
             ),
           ),
         ));
-    return UploadConfirmationLayer(
-      progress: widget.bridge.preparation,
-      ownsConfirmation: _completing,
-      onCancel: widget.bridge.preparation.cancel,
-      indicatorBuilder: widget.bridge.options.uploadIndicatorBuilder,
-      cardBoundsKey: _uploadCardKey,
-      child: page,
+    return NotificationListener<ScrollUpdateNotification>(
+      onNotification: (_) {
+        // At large text sizes the card may scroll within a short viewport.
+        if (_completing && _uploadCardKey.currentContext != null) {
+          _scheduleViewport();
+        }
+        return false;
+      },
+      child: UploadConfirmationLayer(
+        progress: widget.bridge.preparation,
+        photoWall: _isWallAlbum,
+        ownsConfirmation: _completing,
+        onCancel: widget.bridge.preparation.cancel,
+        indicatorBuilder: widget.bridge.options.uploadIndicatorBuilder,
+        cardBoundsKey: _uploadCardKey,
+        child: page,
+      ),
     );
   }
 

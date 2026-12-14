@@ -23,6 +23,25 @@ class _Album {
   final calls = <MethodCall>[];
   late MethodChannel channel;
   late _Bridge bridge;
+
+  Map get viewport =>
+      calls.lastWhere((c) => c.method == 'setViewport').arguments as Map;
+
+  void checkCutout(WidgetTester tester, Finder card) {
+    final grid = tester.getRect(find.byType(OhosView));
+    final bounds = tester.getRect(card);
+    final scale = tester.view.devicePixelRatio;
+    final native = viewport;
+    expect(grid.overlaps(bounds), isTrue);
+    expect(native['visible'], isTrue);
+    expect(native['interactive'], isFalse);
+    expect(
+        native['cardLeft'], closeTo((bounds.left - grid.left) * scale, 0.01));
+    expect(native['cardTop'], closeTo((bounds.top - grid.top) * scale, 0.01));
+    expect(native['cardWidth'], closeTo(bounds.width * scale, 0.01));
+    expect(native['cardHeight'], closeTo(bounds.height * scale, 0.01));
+  }
+
   Future<void> open(
     WidgetTester tester, {
     bool video = false,
@@ -182,8 +201,18 @@ void main() {
     await tester.pump();
     await tester.pump();
     expect(find.byKey(const Key('picker-upload-overlay')), findsOneWidget);
+    expect(find.text('正在上传'), findsOneWidget);
+    expect(find.text('0/1'), findsOneWidget);
+    final card = find.byKey(const Key('picker-upload-card'));
+    album.checkCutout(tester, card);
+    expect(album.viewport['cardScrim'], '#80000000');
+    expect(album.viewport['cardRadius'], 20 * tester.view.devicePixelRatio);
     await tester.tap(find.text('取消上传'));
     await tester.pumpAndSettle();
+    expect(card, findsNothing);
+    expect(album.viewport['interactive'], isTrue);
+    expect(album.viewport.containsKey('cardWidth'), isFalse);
+    expect(album.viewport.containsKey('cardScrim'), isFalse);
     pending.complete();
     expect(attempts.single.single.id, other);
     expect(attempts.single.single.motionEnabled, isFalse);
@@ -363,24 +392,11 @@ void main() {
       final complete = find.byKey(const Key('album-complete'));
       final overlay = find.byKey(const Key('picker-upload-overlay'));
       final card = find.byKey(const Key('picker-upload-card'));
-      Map viewport() =>
-          album.calls.lastWhere((c) => c.method == 'setViewport').arguments
-              as Map;
       void checkCutout() {
-        final grid = tester.getRect(find.byType(OhosView));
-        final bounds = tester.getRect(card);
-        final scale = tester.view.devicePixelRatio;
-        final native = viewport();
-        expect(bounds.center, tester.getRect(overlay).center);
-        expect(grid.overlaps(bounds), isTrue);
-        expect(native['visible'], true);
-        expect(native['interactive'], false);
-        expect(native['cardLeft'],
-            closeTo((bounds.left - grid.left) * scale, 0.01));
-        expect(
-            native['cardTop'], closeTo((bounds.top - grid.top) * scale, 0.01));
-        expect(native['cardWidth'], closeTo(bounds.width * scale, 0.01));
-        expect(native['cardHeight'], closeTo(bounds.height * scale, 0.01));
+        album.checkCutout(tester, card);
+        expect(album.viewport['cardRadius'], 13 * tester.view.devicePixelRatio);
+        expect(album.viewport.containsKey('cardScrim'), isFalse);
+        expect(tester.getCenter(card), tester.getCenter(overlay));
       }
 
       await tester.tap(complete);
@@ -412,8 +428,8 @@ void main() {
       drained.complete();
       await tester.pumpAndSettle();
       expect(card, findsNothing);
-      expect(viewport().containsKey('cardWidth'), isFalse);
-      expect(viewport()['interactive'], true);
+      expect(album.viewport.containsKey('cardWidth'), isFalse);
+      expect(album.viewport['interactive'], true);
       expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
       pending.complete();
     });

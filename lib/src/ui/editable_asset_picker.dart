@@ -387,6 +387,7 @@ class EditableAssetPickerDelegate
           }
         },
         child: UploadConfirmationLayer(
+          photoWall: _photoWall,
           ownsConfirmation: _completing,
           progress: bridge.preparation,
           indicatorBuilder: bridge.options.uploadIndicatorBuilder,
