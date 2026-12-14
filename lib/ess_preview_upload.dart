@@ -9,7 +9,8 @@ import 'package:flutter/widgets.dart';
 import 'package:path/path.dart' as p;
 
 import 'live_photo_kit.dart';
-import 'src/api/photo_picker.dart' show openUploadingPhotoPicker;
+import 'src/api/photo_picker.dart'
+    show openUploadingPhotoPicker, PhotoUploadFailed;
 import 'src/media/media_bridge.dart' show MediaBridge;
 import 'src/media/photo_preparation.dart';
 import 'src/ess/ess_picker_options.dart';
@@ -54,10 +55,12 @@ class EssPreviewUploader {
       BuildContext context, Map<String, dynamic> arguments,
       {bool embeddedInHostRoute = false,
       Future<void> Function()? onAlbumWillClose,
+      ValueChanged<String>? showUploadFailureToast,
       WidgetBuilder? uploadIndicatorBuilder}) async {
     final options = parseEssPickerOptions(arguments,
         embeddedInHostRoute: embeddedInHostRoute,
         onAlbumWillClose: onAlbumWillClose,
+        showUploadFailureToast: showUploadFailureToast,
         uploadIndicatorBuilder: uploadIndicatorBuilder);
     final maxUploadSizeMB = arguments['maxUploadSizeMB'];
     final appType = _parseAppType(arguments['appType']);
@@ -94,6 +97,10 @@ class EssPreviewUploader {
           confirmed = result;
         } on EssUploadCancelled {
           throw const PhotoPreparationCancelled();
+        } on _UploadFailure catch (failure) {
+          progress.checkCancelled();
+          if (failure.code != 'uploadFailed') rethrow;
+          throw PhotoUploadFailed(cause: failure);
         } finally {
           progress.removeListener(onCancel);
         }
@@ -383,7 +390,7 @@ class _UploadFailure implements Exception {
         'unsupportedFormat' => '第 ${index! + 1} 项格式暂不支持，请更换后重试。',
         'incompleteResource' => '第 ${index! + 1} 项资源不完整，请重新选择。',
         'preparationFailed' => '第 ${index! + 1} 项无法转换为可预览格式，请更换后重试。',
-        'uploadFailed' => '第 ${index! + 1} 项上传失败，请重试。',
+        'uploadFailed' => PhotoUploadFailed.text,
         _ => '所选媒体无效，请重新选择。',
       };
 }

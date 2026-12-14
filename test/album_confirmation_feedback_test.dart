@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:live_photo_kit/src/api/photo_picker.dart'
+    show PhotoUploadFailed;
 import 'package:live_photo_kit/src/api/photo_picker_options.dart';
 import 'package:live_photo_kit/src/media/media_bridge.dart';
 import 'package:live_photo_kit/src/media/photo_preparation.dart';
@@ -183,6 +185,30 @@ void main() {
   },
       variant:
           TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets(
+      'failed upload shows one centered toast and keeps the checked tile',
+      (tester) async {
+    final album = _Album();
+    await album.open(tester, uploading: true);
+    await tester.tap(complete);
+    await tester.pump();
+    album.read.completeError(const PhotoUploadFailed());
+    await tester.pumpAndSettle();
+    final toast = find.text('上传失败，请重试');
+    expect(toast, findsOneWidget);
+    expect(
+        tester.getCenter(toast), tester.getCenter(find.byType(Overlay).first));
+    expect(find.byType(SnackBar), findsNothing);
+    expect(find.byKey(const Key('picker-upload-card')), findsNothing);
+    expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pumpAndSettle();
+    expect(toast, findsNothing);
+    expect(find.textContaining('上传失败'), findsNothing);
+  },
+      variant: const TargetPlatformVariant(
+          {TargetPlatform.android, TargetPlatform.iOS}));
 
   testWidgets(
       'over-limit upload shows a temporary message and keeps the checked tile',

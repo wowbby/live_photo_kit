@@ -5,17 +5,57 @@ import 'dart:ui' show ImageFilter;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../api/photo_picker.dart' show PhotoUploadFailed;
+import '../media/media_bridge.dart' show MediaBridge, describeMediaError;
 import '../media/photo_preparation.dart';
 
-/// Returns an inline fallback for hosts without a ScaffoldMessenger.
-String? showPhotoUploadSizeToast(
-    BuildContext context, PhotoUploadSizeExceeded error) {
+/// Return an inline message only when the error has no transient presentation.
+String? showPhotoConfirmationError(
+    BuildContext context, MediaBridge bridge, Object error) {
+  if (error is PhotoUploadFailed) {
+    if (ModalRoute.of(context)?.isCurrent == false) return null;
+    final showToast = bridge.options.showUploadFailureToast;
+    if (showToast != null) {
+      showToast(error.message);
+    } else {
+      _showUploadToast(context, error.message);
+    }
+    return null;
+  }
+  if (error is! PhotoUploadSizeExceeded) return describeMediaError(error);
   final messenger = ScaffoldMessenger.maybeOf(context);
   if (messenger == null) return error.toString();
   messenger.removeCurrentSnackBar();
   messenger.showSnackBar(SnackBar(
       content: Text(error.toString()), duration: const Duration(seconds: 2)));
   return null;
+}
+
+void _showUploadToast(BuildContext context, String message) {
+  final entry = OverlayEntry(
+    builder: (_) => IgnorePointer(
+      child: Center(
+        child: Material(
+          color: const Color(0xbf000000),
+          borderRadius: BorderRadius.circular(8),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            child: Semantics(
+              liveRegion: true,
+              child: Text(message,
+                  textAlign: TextAlign.center,
+                  style: const TextStyle(color: Colors.white, fontSize: 15)),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  Overlay.of(context).insert(entry);
+  Timer(const Duration(seconds: 2), () {
+    entry.remove();
+    entry.dispose();
+  });
 }
 
 /// The picker owns its surfaces. Never change the host application's theme.

@@ -350,12 +350,10 @@ class EditableAssetPickerDelegate
       }
     } on PhotoPreparationCancelled {
       // The current selection remains available for retry.
-    } on PhotoUploadSizeExceeded catch (error) {
-      if (!_disposed && context.mounted) {
-        _error = showPhotoUploadSizeToast(context, error);
-      }
     } catch (error) {
-      _error = describeMediaError(error);
+      if (!_disposed && context.mounted) {
+        _error = showPhotoConfirmationError(context, bridge, error);
+      }
     } finally {
       if (!_disposed) {
         _completing = false;

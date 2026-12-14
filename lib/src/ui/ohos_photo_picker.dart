@@ -869,13 +869,10 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
       }
     } on PhotoPreparationCancelled {
       // Keep the existing selection for retry.
-    } on PhotoUploadSizeExceeded catch (error) {
-      if (mounted) {
-        final fallback = showPhotoUploadSizeToast(context, error);
-        if (fallback != null) setState(() => _notice = fallback);
-      }
     } catch (error) {
-      _showError(error);
+      if (mounted) {
+        _notice = showPhotoConfirmationError(context, widget.bridge, error);
+      }
     } finally {
       if (mounted && !_closing) {
         setState(() => _completing = false);

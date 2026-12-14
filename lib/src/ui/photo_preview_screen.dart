@@ -538,8 +538,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       if (mounted) {
         final notice = switch (error) {
           _ when _cancelRequested || error is PhotoPreparationCancelled => null,
-          PhotoUploadSizeExceeded() => showPhotoUploadSizeToast(context, error),
-          _ => describeMediaError(error),
+          _ => showPhotoConfirmationError(context, widget.bridge, error),
         };
         setState(() {
           _pendingConfirmation = null;

@@ -442,7 +442,7 @@ void main() {
         await expectLater(
             confirm(),
             throwsA(isA<PhotoKitException>()
-                .having((e) => e.message, 'message', contains('上传失败'))));
+                .having((e) => e.message, 'message', '上传失败，请重试')));
         await confirm();
         return true;
       });

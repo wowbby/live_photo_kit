@@ -4,7 +4,8 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:live_photo_kit/src/api/photo_picker_options.dart';
+import 'package:live_photo_kit/src/api/photo_picker.dart'
+    show PhotoPickerOptions, PhotoUploadFailed;
 import 'package:live_photo_kit/src/ess/ess_picker_options.dart';
 import 'package:live_photo_kit/src/media/media_asset.dart';
 import 'package:live_photo_kit/src/media/media_bridge.dart';
@@ -231,19 +232,23 @@ void main() {
     await tester.pumpWidget(const MaterialApp(home: Scaffold(key: home)));
     final context = tester.element(find.byKey(home));
     final bridge = _Bridge();
+    final toasts = <String>[];
     final options = parseEssPickerOptions({
       'mediaTypes': ['photo'],
       'allowLivePhoto': true,
       'allowEditing': true,
     },
         embeddedInHostRoute: true,
+        showUploadFailureToast: toasts.add,
         uploadIndicatorBuilder: (_) => const Text('host spinner'))!;
     var attempts = 0;
     final result = bridge.withEditDirectory(
         Directory.systemTemp,
         () => bridge.pick(context, const [], maxAssets: 4,
                 onConfirm: (items) async {
-              if (++attempts > 1) return;
+              attempts++;
+              if (attempts == 2) throw const PhotoUploadFailed();
+              if (attempts > 2) return;
               final progress = bridge.preparation
                 ..begin(items.length, uploading: true);
               try {
@@ -356,9 +361,14 @@ void main() {
     await tester.tapAt(tester.getTopLeft(cancel) + const Offset(24, 25));
     await tester.pumpAndSettle();
     expect(card, findsNothing);
+    expect(toasts, isEmpty);
     await tester.tap(find.text('上传（2）'));
     await tester.pumpAndSettle();
-    expect(attempts, 2);
+    expect(toasts, ['上传失败，请重试']);
+    expect(find.textContaining('上传失败'), findsNothing);
+    await tester.tap(find.text('上传（2）'));
+    await tester.pumpAndSettle();
+    expect(attempts, 3);
     expect((await result)!.map((asset) => asset.id),
         [library.id(3), library.id(1)]);
   },

@@ -145,6 +145,9 @@ after ESS confirms the entire selection. Video and mixed pickers still use
 the host spinner supplied via `uploadIndicatorBuilder`. A single video shows
 the percentage written and reaches 100% when ESS confirms success.
 
+After upload retries are exhausted, the picker shows a centered
+“上传失败，请重试” toast. Hosts can pass `showUploadFailureToast` to
+`handleH5Call` to show their own toast above a native album.
 Cancelling the upload or encountering a file error leaves the selection and
 edits available for another confirmation. The original H5 call stays pending.
 Leaving the picker returns `{"status":"cancelled","items":[]}`. A failure

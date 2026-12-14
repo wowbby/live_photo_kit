@@ -25,6 +25,14 @@ class PhotoKitException implements Exception {
   String toString() => message;
 }
 
+/// The upload attempts have ended. Keep the picker open for a new attempt.
+class PhotoUploadFailed extends PhotoKitException {
+  static const text = '上传失败，请重试';
+  const PhotoUploadFailed({Object? cause})
+      : super(PhotoKitErrorCode.preparationFailed, text,
+            retryable: true, cause: cause);
+}
+
 PhotoKitException _kitError(Object error,
     {PhotoKitErrorCode fallback = PhotoKitErrorCode.platformFailure,
     String? assetId}) {

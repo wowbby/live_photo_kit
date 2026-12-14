@@ -1,4 +1,4 @@
-import 'package:flutter/widgets.dart' show WidgetBuilder;
+import 'package:flutter/widgets.dart' show ValueChanged, WidgetBuilder;
 
 import 'photo_crop_ratio.dart';
 export 'photo_crop_ratio.dart';
@@ -37,6 +37,7 @@ class PhotoPickerOptions {
       this.allowExtendedLimits = false,
       this.ohosAlbumRequestId,
       this.uploadIndicatorBuilder,
+      this.showUploadFailureToast,
       this.minRecordingDuration = Duration.zero,
       this.capturePreset,
       this.maxVideoBytes,
@@ -74,6 +75,9 @@ class PhotoPickerOptions {
 
   /// Spinner for standard uploads. The photo wall uses its own progress bar.
   final WidgetBuilder? uploadIndicatorBuilder;
+
+  /// Lets the host display a centered toast above any native album overlays.
+  final ValueChanged<String>? showUploadFailureToast;
 
   /// Use the current Photos rendition for stills, paired Live Photos and videos.
   final bool currentIOSAlbumMedia;

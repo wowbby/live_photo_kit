@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:live_photo_kit/src/api/photo_picker.dart'
+    show PhotoUploadFailed;
 import 'package:live_photo_kit/src/api/photo_picker_options.dart';
 import 'package:live_photo_kit/src/media/media_bridge.dart';
 import 'package:live_photo_kit/src/media/photo_preparation.dart';
@@ -49,6 +51,7 @@ class _Album {
     bool allowLivePhoto = true,
     bool grantCurrent = false,
     bool photoWallAlbum = false,
+    ValueChanged<String>? showUploadFailureToast,
     Future<String?> Function(String)? duration,
     Future<void> Function(List<SelectedAsset>)? confirm,
   }) async {
@@ -90,6 +93,7 @@ class _Album {
     });
     bridge = _Bridge(PhotoPickerOptions(
       photoWallAlbum: photoWallAlbum,
+      showUploadFailureToast: showUploadFailureToast,
       embeddedInHostRoute: true,
       allowEditing: !video && allowEditing,
       allowLivePhoto: allowLivePhoto,
@@ -155,10 +159,14 @@ void main() {
     addTearDown(() => messenger.setMockMethodCallHandler(media, null));
     final album = _Album();
     final attempts = <List<SelectedAsset>>[];
+    final toasts = <String>[];
     final pending = Completer<void>();
-    await album.open(tester, photoWallAlbum: true, grantCurrent: true,
-        confirm: (items) async {
+    await album.open(tester,
+        photoWallAlbum: true,
+        grantCurrent: true,
+        showUploadFailureToast: toasts.add, confirm: (items) async {
       attempts.add(List.of(items));
+      if (attempts.length == 2) throw const PhotoUploadFailed();
       final progress = album.bridge.preparation..begin(1, uploading: true);
       try {
         await progress.waitForRead(pending.future);
@@ -216,6 +224,12 @@ void main() {
     pending.complete();
     expect(attempts.single.single.id, other);
     expect(attempts.single.single.motionEnabled, isFalse);
+    expect(find.text('上传（1）'), findsOneWidget);
+    expect(toasts, isEmpty);
+    await tester.tap(find.text('上传（1）'));
+    await tester.pumpAndSettle();
+    expect(toasts, ['上传失败，请重试']);
+    expect(find.textContaining('上传失败'), findsNothing);
     expect(find.text('上传（1）'), findsOneWidget);
   });
 
