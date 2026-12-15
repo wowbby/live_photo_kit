@@ -50,7 +50,7 @@ class _Bridge extends MediaBridge {
 }
 
 void main() {
-  testWidgets('photo wall bar matches the visible count through completion',
+  testWidgets('photo wall animates only the next step and finishes immediately',
       (tester) async {
     final progress = PhotoPreparation()..begin(3, uploading: true);
     await tester.pumpWidget(MaterialApp(
@@ -64,16 +64,48 @@ void main() {
     ));
     final bar = find.byType(LinearProgressIndicator);
     final cancel = find.byKey(const Key('picker-cancel-upload'));
-    for (final (count, percent) in [(0, 85), (1, 87), (2, 99), (3, 100)]) {
-      progress.reportUpload(completed: count, percent: percent);
+    double fill() => tester.widget<LinearProgressIndicator>(bar).value!;
+    var albumUpdates = 0;
+    progress.addListener(() => albumUpdates++);
+    progress.reportUpload(completed: 0, nextPhotoPercent: 50);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 75));
+    expect(fill(), inExclusiveRange(0, 1 / 6));
+    expect(find.text('0/3'), findsOneWidget);
+    await tester.pumpAndSettle();
+    expect(fill(), closeTo(1 / 6, .0001));
+    expect(albumUpdates, 0);
+    for (final (count, percent) in [(0, 85), (1, 87), (2, 99), (3, 0)]) {
+      progress.reportUpload(completed: count, nextPhotoPercent: percent);
       await tester.pump();
       expect(find.text('$count/3'), findsOneWidget);
-      expect(tester.widget<LinearProgressIndicator>(bar).value, count / 3);
+      expect(fill(), greaterThanOrEqualTo(count / 3));
       expect(tester.widget<TextButton>(cancel).enabled, count < 3);
+      await tester.pumpAndSettle();
+      expect(fill(), closeTo((count + percent / 100) / 3, .0001));
     }
+    expect(albumUpdates, 3);
     progress.finish();
     await tester.pump();
     expect(bar, findsNothing);
+  });
+
+  test('cancel freezes partial progress and a new upload starts empty', () {
+    final progress = PhotoPreparation()
+      ..begin(1, uploading: true)
+      ..reportUpload(completed: 0, nextPhotoPercent: 64)
+      ..cancel()
+      ..reportUpload(completed: 1);
+    expect(progress.uploadFraction, .64);
+    progress.finish();
+    progress.begin(1, uploading: true);
+    expect(progress.uploadFraction, 0);
+    progress.reportUpload(completed: 0, nextPhotoPercent: 100);
+    expect(progress.uploadFraction, .99);
+    progress.reportUpload(completed: 1);
+    expect(progress.uploadFraction, 1);
+    progress.finish();
+    progress.dispose();
   });
 
   test('only ESS photo-only albums opt in to the photo wall', () {

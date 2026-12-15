@@ -12,7 +12,11 @@ class PhotoPreparation extends ChangeNotifier {
   int _uploaded = 0;
   int? _percent;
   int get uploaded => _uploaded;
-  double get uploadFraction => isActive ? _uploaded / total : 0;
+
+  // Byte updates should repaint the bar without rebuilding the album grid.
+  final _photoProgress = ValueNotifier<double>(0);
+  ValueListenable<double> get photoProgress => _photoProgress;
+  double get uploadFraction => _photoProgress.value;
 
   Future<void>? get whenCancelled => _cancelled?.future;
   bool get isActive => total > 0;
@@ -32,6 +36,7 @@ class PhotoPreparation extends ChangeNotifier {
     total = count;
     current = 1;
     isCancelled = false;
+    _photoProgress.value = 0;
     notifyListeners();
   }
 
@@ -42,14 +47,19 @@ class PhotoPreparation extends ChangeNotifier {
     if (!isUploading) notifyListeners();
   }
 
-  void reportUpload({required int completed, int? percent}) {
+  void reportUpload(
+      {required int completed, int? percent, int nextPhotoPercent = 0}) {
     if (!isActive || !isUploading || isCancelled) return;
     final count = completed.clamp(_uploaded, total);
     final value = percent?.clamp(0, 100) ?? _percent;
-    if (count == _uploaded && value == _percent) return;
+    final changed = count != _uploaded || value != _percent;
     _uploaded = count;
     _percent = value;
-    notifyListeners();
+    final fraction = count == total
+        ? 1.0
+        : (count + nextPhotoPercent.clamp(0, 99) / 100) / total;
+    if (fraction > uploadFraction) _photoProgress.value = fraction;
+    if (changed) notifyListeners();
   }
 
   void cancel() => _cancel(notify: true);
@@ -94,7 +104,14 @@ class PhotoPreparation extends ChangeNotifier {
     isUploading = false;
     current = 0;
     isCancelled = false;
+    _photoProgress.value = 0;
     notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _photoProgress.dispose();
+    super.dispose();
   }
 }
 

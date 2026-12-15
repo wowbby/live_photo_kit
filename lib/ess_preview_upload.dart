@@ -91,6 +91,7 @@ class EssPreviewUploader {
               appType: appType,
               attempt: attempt,
               progress: progress,
+              photoWall: options.photoWallAlbum,
               maxUploadSizeMB: maxUploadSizeMB);
           final binding = WidgetsBinding.instance;
           if (options.photoWallAlbum && binding.framesEnabled) {
@@ -157,6 +158,7 @@ class EssPreviewUploader {
       {String appType = EssPreviewTransport.defaultAppType,
       EssUploadAttempt? attempt,
       PhotoPreparation? progress,
+      bool photoWall = false,
       num? maxUploadSizeMB}) async {
     if (items.isEmpty || items.length > maxCount) {
       throw const _UploadFailure('invalidSelection');
@@ -185,7 +187,8 @@ class EssPreviewUploader {
         }
       }
       return await _uploadPrepared(
-          items, jobs, token, appType, active, progress);
+          items, jobs, token, appType, active, progress,
+          photoWall: photoWall);
     } finally {
       try {
         await directory.delete(recursive: true);
@@ -244,11 +247,13 @@ class EssPreviewUploader {
       String token,
       String appType,
       EssUploadAttempt attempt,
-      PhotoPreparation? progress) async {
+      PhotoPreparation? progress,
+      {required bool photoWall}) async {
     final output = [
       for (final item in items) <String, Object>{'kind': item.kind.name}
     ];
     final remaining = [for (final item in items) item.deliveryFiles.length];
+    final photos = photoWall ? _PhotoWallBytes(jobs, remaining) : null;
     final singleVideo =
         items.length == 1 && items.first.kind == PhotoKind.video;
     var completed = 0;
@@ -256,29 +261,43 @@ class EssPreviewUploader {
     try {
       await _inParallel(jobs, maxConcurrentUploads, (job) async {
         attempt.checkCancelled();
+        var written = 0;
+        void reportBytes(int sent, int total) {
+          if (attempt.isCancelled || total <= 0) return;
+          if (singleVideo) {
+            progress?.reportUpload(
+                completed: completed,
+                percent: (sent * 100 ~/ total).clamp(0, 99));
+          } else if (photos != null && sent > written) {
+            // A replacement ticket restarts this file at byte zero.
+            final added = sent - written;
+            written = sent;
+            progress?.reportUpload(
+                completed: completed,
+                nextPhotoPercent: photos.addBytes(job.index, added));
+          }
+        }
+
         try {
           final uploaded = await _uploadFile(job, token,
               appType: appType,
               attempt: attempt,
-              onProgress: singleVideo && progress != null
-                  ? (sent, total) {
-                      if (total > 0) {
-                        // Only ESS can confirm the last percent.
-                        progress.reportUpload(
-                            completed: completed,
-                            percent: (sent * 100 ~/ total).clamp(0, 99));
-                      }
-                    }
+              onProgress: progress != null && (singleVideo || photoWall)
+                  ? reportBytes
                   : null);
           attempt.checkCancelled();
           final role = job.role.name;
           output[job.index]['${role}Url'] = uploaded.url;
           output[job.index]['${role}ObjectId'] = uploaded.objectId;
-          // A live photo advances the counter and bar once, after both PUTs.
-          if (--remaining[job.index] == 0) {
-            completed++;
+          // Count a live photo only once both files have been confirmed.
+          final itemComplete = --remaining[job.index] == 0;
+          if (itemComplete) completed++;
+          if (itemComplete || photos != null) {
             progress?.reportUpload(
-                completed: completed, percent: singleVideo ? 100 : null);
+                completed: completed,
+                percent: singleVideo ? 100 : null,
+                nextPhotoPercent:
+                    photos?.addBytes(job.index, job.bytes - written) ?? 0);
           }
         } on EssUploadCancelled {
           rethrow;
@@ -345,6 +364,34 @@ typedef _PreparedUpload = ({
   File file,
   int bytes
 });
+
+/// Each photo owns one equal step. Concurrent transfers can fill only the
+/// next step, including both the still and motion bytes of a live photo.
+class _PhotoWallBytes {
+  _PhotoWallBytes(List<_PreparedUpload> jobs, this._remaining)
+      : _sent = List.filled(_remaining.length, 0),
+        _total = List.filled(_remaining.length, 0) {
+    for (final job in jobs) {
+      _total[job.index] += job.bytes;
+    }
+  }
+
+  final List<int> _remaining;
+  final List<int> _sent;
+  final List<int> _total;
+
+  /// Return the leading percentage after applying new bytes for one file.
+  int addBytes(int index, int bytes) {
+    _sent[index] += bytes;
+    var leading = 0;
+    for (var i = 0; i < _remaining.length; i++) {
+      if (_remaining[i] == 0) continue;
+      final percent = _sent[i] * 100 ~/ _total[i];
+      if (percent > leading) leading = percent;
+    }
+    return leading;
+  }
+}
 
 typedef _UploadFile = ({int index, PhotoFile file});
 

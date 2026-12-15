@@ -314,12 +314,26 @@ class _PhotoWallUploadCard extends StatelessWidget {
                             fontSize: 14, height: 20 / 14, color: ink)),
                   ),
                   const SizedBox(height: 14),
-                  LinearProgressIndicator(
-                    value: progress.uploadFraction,
-                    minHeight: 12,
-                    borderRadius: BorderRadius.circular(6),
-                    backgroundColor: const Color(0xfff5f5f5),
-                    color: const Color(0xff16dce0),
+                  ValueListenableBuilder<double>(
+                    valueListenable: progress.photoProgress,
+                    builder: (context, fraction, _) {
+                      final confirmed = progress.isActive
+                          ? progress.uploaded / progress.total
+                          : 0.0;
+                      return TweenAnimationBuilder<double>(
+                        tween: Tween(begin: confirmed, end: fraction),
+                        duration: const Duration(milliseconds: 150),
+                        curve: Curves.easeOut,
+                        builder: (context, value, _) => LinearProgressIndicator(
+                          // Never lag behind the visible count or final frame.
+                          value: math.max(confirmed, value),
+                          minHeight: 12,
+                          borderRadius: BorderRadius.circular(6),
+                          backgroundColor: const Color(0xfff5f5f5),
+                          color: const Color(0xff16dce0),
+                        ),
+                      );
+                    },
                   ),
                 ]),
               ),

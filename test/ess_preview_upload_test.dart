@@ -551,34 +551,49 @@ void main() {
   });
 
   testWidgets(
-      'photo wall waits for both live files without reporting byte progress',
+      'photo wall weights live files by bytes and ignores duplicate retry bytes',
       (tester) async {
     await tester.pumpWidget(const SizedBox());
     final context = tester.element(find.byType(SizedBox));
     await tester.runAsync(() async {
-      final byteCallbacks = <bool>[];
+      late void Function(int, int) video;
+      final values = <double>[];
+      final counts = <int>[];
       final ready = Completer<void>();
       final acknowledge = Completer<void>();
       transport.writeBody = (progress) {
-        byteCallbacks.add(progress != null);
-        if (byteCallbacks.length == 2) ready.complete();
+        if (transport.puts.last.$1 == 'pair.jpg') {
+          progress!(0, 1);
+          progress(1, 1);
+        } else {
+          video = progress!;
+        }
       };
-      transport.beforePut = (_) => acknowledge.future;
+      var expired = false;
+      transport.beforePut = (ticket) async {
+        if (ticket.mediaType == '0' && !expired) {
+          expired = true;
+          throw const EssPreviewTicketExpired();
+        }
+        if (transport.puts.length == 3) ready.complete();
+        await acknowledge.future;
+      };
       final bridge =
-          _OpenAlbum(root, [media('pair', PhotoKind.live, videoBytes: 3)],
+          _OpenAlbum(root, [media('pair', PhotoKind.live, videoBytes: 7)],
               (confirm, progress) async {
-        final values = <(int, double)>[];
         progress.addListener(() {
-          if (progress.isUploading) {
-            values.add((progress.uploaded, progress.uploadFraction));
-          }
+          if (progress.isUploading) counts.add(progress.uploaded);
+        });
+        progress.photoProgress.addListener(() {
+          if (progress.isUploading) values.add(progress.photoProgress.value);
         });
         final upload = confirm();
         await ready.future.timeout(const Duration(seconds: 3));
-        expect(values, [(0, 0.0)]);
+        video(1, 7);
+        video(3, 7);
+        video(7, 7);
         acknowledge.complete();
         await upload;
-        expect(values, [(0, 0.0), (1, 1.0)]);
         return true;
       });
       final result = await EssPreviewUploader.withTransport(
@@ -589,65 +604,87 @@ void main() {
         'allowLivePhoto': true
       });
       expect(result['status'], 'success');
-      expect(byteCallbacks, [false, false]);
+      expect(transport.puts.map((put) => put.$1),
+          unorderedEquals(['pair.jpg', 'pair.jpg', 'pair.mp4']));
+      // One of eight bytes rounds down to 12%. Replacing the expired ticket
+      // must neither reset that 12% nor add the same image byte again.
+      expect(counts, [0, 1]);
+      expect(values, [.12, .25, .5, .99, 1.0]);
     });
   });
 
   testWidgets(
-      'photo wall advances one third per item with out-of-order concurrent PUTs',
+      'photo wall fills only the current third with the furthest pending photo',
       (tester) async {
     await tester.pumpWidget(const SizedBox());
     final context = tester.element(find.byType(SizedBox));
     await tester.runAsync(() async {
       final gates = <String, Completer<void>>{};
+      final write = <String, void Function(int, int)>{};
       final ready = Completer<void>();
+      transport.writeBody = (progress) {
+        write[transport.puts.last.$1] = progress!;
+      };
       transport.beforePut = (_) {
         final gate = Completer<void>();
         gates[transport.puts.last.$1] = gate;
-        if (gates.length == 4) ready.complete();
+        if (gates.length == 5) ready.complete();
         return gate.future;
       };
-      final values = <(int, int, double, int)>[];
+      Future<void> acknowledge(String name) async {
+        gates[name]!.complete();
+        await Future<void>.delayed(Duration.zero);
+      }
+
+      final values = <(int, double)>[];
       final bridge = _OpenAlbum(root, [
-        media('first', PhotoKind.still),
-        media('pair', PhotoKind.live, videoBytes: 1000),
+        media('first', PhotoKind.live, videoBytes: 9),
+        media('pair', PhotoKind.live, videoBytes: 99),
         media('last', PhotoKind.still),
       ], (confirm, progress) async {
+        void sample() =>
+            values.add((progress.uploaded, progress.uploadFraction));
         progress.addListener(() {
-          if (progress.isUploading) {
-            values.add((
-              progress.uploaded,
-              progress.total,
-              progress.uploadFraction,
-              transport.completedIds.length
-            ));
-          }
+          if (progress.isUploading && progress.uploaded == 3) sample();
         });
         final upload = confirm();
         await ready.future.timeout(const Duration(seconds: 3));
-        // Finish the largest file first. Its live photo still needs the image.
-        for (final name in ['pair.mp4', 'last.jpg', 'pair.jpg', 'first.jpg']) {
-          gates[name]!.complete();
-          await Future<void>.delayed(Duration.zero);
-        }
+        sample();
+        await acknowledge('first.jpg'); // No write callback for the image.
+        sample();
+        write['first.mp4']!(4, 9);
+        write['pair.mp4']!(20, 99);
+        sample(); // max(5/10, 20/100) = 50% of a single segment.
+        write['pair.mp4']!(60, 99);
+        sample();
+        write['last.jpg']!(1, 1);
+        sample(); // The still was sent but has not yet been confirmed.
+        await acknowledge('last.jpg');
+        sample();
+        await acknowledge('pair.jpg');
+        sample();
+        await acknowledge('pair.mp4');
+        sample();
+        write['first.mp4']!(9, 9);
+        sample();
+        await acknowledge('first.mp4');
         await upload;
         return true;
       });
       final result = await EssPreviewUploader.withTransport(
           transport: transport,
           pickerBridge: bridge,
-          maxConcurrentUploads: 4,
+          maxConcurrentUploads: 5,
           getAccessToken: () async => token).handleH5Call(context, {
         'mediaTypes': ['photo'],
         'allowLivePhoto': true
       });
       expect(result['status'], 'success');
-      // (completed photos, total photos, bar fraction, confirmed files).
-      expect(values, [
-        (0, 3, 0.0, 0),
-        (1, 3, 1 / 3, 2),
-        (2, 3, 2 / 3, 3),
-        (3, 3, 1.0, 4),
+      expect(values.map((v) => v.$1), [0, 0, 0, 0, 0, 1, 1, 2, 2, 3]);
+      // Each of the three steps is 100 units. Allow floating point rounding.
+      expect(values.map((v) => v.$2 * 300), [
+        for (final units in [0, 10, 50, 60, 99, 160, 161, 250, 299, 300])
+          closeTo(units, 1e-9),
       ]);
     });
   });
