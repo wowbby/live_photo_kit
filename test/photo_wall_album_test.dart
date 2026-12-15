@@ -10,6 +10,7 @@ import 'package:live_photo_kit/src/ess/ess_picker_options.dart';
 import 'package:live_photo_kit/src/media/media_asset.dart';
 import 'package:live_photo_kit/src/media/media_bridge.dart';
 import 'package:live_photo_kit/src/media/photo_preparation.dart';
+import 'package:live_photo_kit/src/ui/media_style.dart';
 import 'package:live_photo_kit/src/ui/photo_wall_album_style.dart';
 import 'package:live_photo_kit/src/ui/photo_wall_grid_marks.dart';
 
@@ -49,6 +50,32 @@ class _Bridge extends MediaBridge {
 }
 
 void main() {
+  testWidgets('photo wall bar matches the visible count through completion',
+      (tester) async {
+    final progress = PhotoPreparation()..begin(3, uploading: true);
+    await tester.pumpWidget(MaterialApp(
+      home: UploadConfirmationLayer(
+        photoWall: true,
+        progress: progress,
+        ownsConfirmation: true,
+        onCancel: progress.cancel,
+        child: const SizedBox.expand(),
+      ),
+    ));
+    final bar = find.byType(LinearProgressIndicator);
+    final cancel = find.byKey(const Key('picker-cancel-upload'));
+    for (final (count, percent) in [(0, 85), (1, 87), (2, 99), (3, 100)]) {
+      progress.reportUpload(completed: count, percent: percent);
+      await tester.pump();
+      expect(find.text('$count/3'), findsOneWidget);
+      expect(tester.widget<LinearProgressIndicator>(bar).value, count / 3);
+      expect(tester.widget<TextButton>(cancel).enabled, count < 3);
+    }
+    progress.finish();
+    await tester.pump();
+    expect(bar, findsNothing);
+  });
+
   test('only ESS photo-only albums opt in to the photo wall', () {
     expect(const PhotoPickerOptions().photoWallAlbum, isFalse);
     for (final types in [

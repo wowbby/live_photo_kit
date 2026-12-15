@@ -138,10 +138,10 @@ photo in the picker or switching off motion there delivers the confirmed still.
 
 A still item contains `kind: "still"`, `imageUrl`, and `imageObjectId`. In the photo-wall image
 picker, “完成” returns from preview to the album with the current selection. Tapping “上传”
-in the album starts the upload. The photo wall shows “正在上传” with a completed
-item count and a progress bar based on bytes written across all prepared files.
-A live photo counts once after both files succeed. The bar reaches 100% only
-after ESS confirms the entire selection. Video and mixed pickers still use
+in the album starts the upload. The photo wall shows “正在上传” with the number
+of photos confirmed by ESS out of the selection total. The bar advances by
+one equal step per confirmed photo. A live photo counts once after both
+files succeed. Video and mixed pickers still use
 the host spinner supplied via `uploadIndicatorBuilder`. A single video shows
 the percentage written and reaches 100% when ESS confirms success.
 

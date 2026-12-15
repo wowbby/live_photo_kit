@@ -551,17 +551,17 @@ void main() {
   });
 
   testWidgets(
-      'photo wall tracks both live files but counts only confirmed items',
+      'photo wall waits for both live files without reporting byte progress',
       (tester) async {
     await tester.pumpWidget(const SizedBox());
     final context = tester.element(find.byType(SizedBox));
     await tester.runAsync(() async {
-      final written = <void Function(int, int)>[];
+      final byteCallbacks = <bool>[];
       final ready = Completer<void>();
       final acknowledge = Completer<void>();
       transport.writeBody = (progress) {
-        written.add(progress!);
-        if (written.length == 2) ready.complete();
+        byteCallbacks.add(progress != null);
+        if (byteCallbacks.length == 2) ready.complete();
       };
       transport.beforePut = (_) => acknowledge.future;
       final bridge =
@@ -575,18 +575,10 @@ void main() {
         });
         final upload = confirm();
         await ready.future.timeout(const Duration(seconds: 3));
-        final image =
-            written[transport.puts.indexWhere((job) => job.$2 == '0')];
-        final video =
-            written[transport.puts.indexWhere((job) => job.$2 == '3')];
-        video(1, 3);
-        image(1, 1);
-        video(2, 3);
-        video(3, 3);
-        expect(values, [(0, 0.0), (0, .25), (0, .5), (0, .75), (0, .99)]);
+        expect(values, [(0, 0.0)]);
         acknowledge.complete();
         await upload;
-        expect(values.last, (1, 1.0));
+        expect(values, [(0, 0.0), (1, 1.0)]);
         return true;
       });
       final result = await EssPreviewUploader.withTransport(
@@ -597,6 +589,66 @@ void main() {
         'allowLivePhoto': true
       });
       expect(result['status'], 'success');
+      expect(byteCallbacks, [false, false]);
+    });
+  });
+
+  testWidgets(
+      'photo wall advances one third per item with out-of-order concurrent PUTs',
+      (tester) async {
+    await tester.pumpWidget(const SizedBox());
+    final context = tester.element(find.byType(SizedBox));
+    await tester.runAsync(() async {
+      final gates = <String, Completer<void>>{};
+      final ready = Completer<void>();
+      transport.beforePut = (_) {
+        final gate = Completer<void>();
+        gates[transport.puts.last.$1] = gate;
+        if (gates.length == 4) ready.complete();
+        return gate.future;
+      };
+      final values = <(int, int, double, int)>[];
+      final bridge = _OpenAlbum(root, [
+        media('first', PhotoKind.still),
+        media('pair', PhotoKind.live, videoBytes: 1000),
+        media('last', PhotoKind.still),
+      ], (confirm, progress) async {
+        progress.addListener(() {
+          if (progress.isUploading) {
+            values.add((
+              progress.uploaded,
+              progress.total,
+              progress.uploadFraction,
+              transport.completedIds.length
+            ));
+          }
+        });
+        final upload = confirm();
+        await ready.future.timeout(const Duration(seconds: 3));
+        // Finish the largest file first. Its live photo still needs the image.
+        for (final name in ['pair.mp4', 'last.jpg', 'pair.jpg', 'first.jpg']) {
+          gates[name]!.complete();
+          await Future<void>.delayed(Duration.zero);
+        }
+        await upload;
+        return true;
+      });
+      final result = await EssPreviewUploader.withTransport(
+          transport: transport,
+          pickerBridge: bridge,
+          maxConcurrentUploads: 4,
+          getAccessToken: () async => token).handleH5Call(context, {
+        'mediaTypes': ['photo'],
+        'allowLivePhoto': true
+      });
+      expect(result['status'], 'success');
+      // (completed photos, total photos, bar fraction, confirmed files).
+      expect(values, [
+        (0, 3, 0.0, 0),
+        (1, 3, 1 / 3, 2),
+        (2, 3, 2 / 3, 3),
+        (3, 3, 1.0, 4),
+      ]);
     });
   });
 

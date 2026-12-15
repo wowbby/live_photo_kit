@@ -329,7 +329,9 @@ class _PhotoWallUploadCard extends StatelessWidget {
                         top: BorderSide(color: Color(0xffe6e6e6), width: .5))),
                 child: TextButton(
                   key: const Key('picker-cancel-upload'),
-                  onPressed: cancelling ? null : onCancel,
+                  onPressed: cancelling || progress.uploaded == progress.total
+                      ? null
+                      : onCancel,
                   style: TextButton.styleFrom(
                     foregroundColor: const Color(0xff666666),
                     disabledForegroundColor: const Color(0xffaaaaaa),

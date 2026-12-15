@@ -12,11 +12,7 @@ class PhotoPreparation extends ChangeNotifier {
   int _uploaded = 0;
   int? _percent;
   int get uploaded => _uploaded;
-  double get uploadFraction {
-    if (!isActive) return 0;
-    if (_uploaded == total) return 1;
-    return _percent == null ? _uploaded / total : _percent! / 100;
-  }
+  double get uploadFraction => isActive ? _uploaded / total : 0;
 
   Future<void>? get whenCancelled => _cancelled?.future;
   bool get isActive => total > 0;

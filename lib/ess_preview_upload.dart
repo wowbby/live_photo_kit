@@ -91,8 +91,15 @@ class EssPreviewUploader {
               appType: appType,
               attempt: attempt,
               progress: progress,
-              trackPhotoBytes: options.photoWallAlbum,
               maxUploadSizeMB: maxUploadSizeMB);
+          final binding = WidgetsBinding.instance;
+          if (options.photoWallAlbum && binding.framesEnabled) {
+            // Paint the full bar and allow one refresh before the host takes
+            // its snapshot. Don't block the callback if frames are suspended.
+            await binding.endOfFrame
+                .then((_) => binding.endOfFrame)
+                .timeout(const Duration(milliseconds: 100), onTimeout: () {});
+          }
           progress.checkCancelled();
           confirmed = result;
         } on EssUploadCancelled {
@@ -150,7 +157,6 @@ class EssPreviewUploader {
       {String appType = EssPreviewTransport.defaultAppType,
       EssUploadAttempt? attempt,
       PhotoPreparation? progress,
-      bool trackPhotoBytes = false,
       num? maxUploadSizeMB}) async {
     if (items.isEmpty || items.length > maxCount) {
       throw const _UploadFailure('invalidSelection');
@@ -179,8 +185,7 @@ class EssPreviewUploader {
         }
       }
       return await _uploadPrepared(
-          items, jobs, token, appType, active, progress,
-          photoBytes: trackPhotoBytes ? bytes : null);
+          items, jobs, token, appType, active, progress);
     } finally {
       try {
         await directory.delete(recursive: true);
@@ -239,38 +244,29 @@ class EssPreviewUploader {
       String token,
       String appType,
       EssUploadAttempt attempt,
-      PhotoPreparation? progress,
-      {required int? photoBytes}) async {
+      PhotoPreparation? progress) async {
     final output = [
       for (final item in items) <String, Object>{'kind': item.kind.name}
     ];
     final remaining = [for (final item in items) item.deliveryFiles.length];
     final singleVideo =
         items.length == 1 && items.first.kind == PhotoKind.video;
-    var bytesSent = 0;
     var completed = 0;
     _UploadFailure? firstFailure;
     try {
       await _inParallel(jobs, maxConcurrentUploads, (job) async {
         attempt.checkCancelled();
-        var previousSent = 0;
         try {
           final uploaded = await _uploadFile(job, token,
               appType: appType,
               attempt: attempt,
-              onProgress: (singleVideo || photoBytes != null) &&
-                      progress != null
+              onProgress: singleVideo && progress != null
                   ? (sent, total) {
                       if (total > 0) {
-                        // Concurrent PUTs report cumulative bytes per file.
-                        // A retry starts at zero and replaces its earlier count.
-                        bytesSent += sent - previousSent;
-                        previousSent = sent;
                         // Only ESS can confirm the last percent.
                         progress.reportUpload(
                             completed: completed,
-                            percent: (bytesSent * 100 ~/ (photoBytes ?? total))
-                                .clamp(0, 99));
+                            percent: (sent * 100 ~/ total).clamp(0, 99));
                       }
                     }
                   : null);
@@ -278,6 +274,7 @@ class EssPreviewUploader {
           final role = job.role.name;
           output[job.index]['${role}Url'] = uploaded.url;
           output[job.index]['${role}ObjectId'] = uploaded.objectId;
+          // A live photo advances the counter and bar once, after both PUTs.
           if (--remaining[job.index] == 0) {
             completed++;
             progress?.reportUpload(
