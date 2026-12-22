@@ -15,6 +15,8 @@ import { PhotoSourceSession } from './PhotoSourceSession';
 import { PreviewSession } from './PreviewSession';
 import { videoAudioFlag, videoRotation, writeVideoCover } from './VideoFile';
 import { CameraCapture, CameraCaptureError } from './CameraCapture';
+import { CaptureRoute } from './CaptureRoute';
+import { prepareLocalMedia } from './LocalMediaOutput';
 import { LocalPairSource, LocalImportError } from './LocalPairSource';
 
 type ChannelValue = string | number | boolean | string[] | Map<string, ChannelValue> | Map<string, ChannelValue>[];
@@ -154,21 +156,23 @@ export class MediaChannel implements MethodCallHandler {
         result.success(null);
         break;
       case 'wallAlbums':
-        result.success(await this.photoWall.albums());
+        result.success(await this.photoWall.albums(call.argument('albumMode') as string ?? 'photoOnly'));
         break;
       case 'wallAlbumPage':
         result.success(await this.photoWall.page(call.argument('albumId') as string,
-          call.argument('offset') as number, call.argument('limit') as number));
+          call.argument('offset') as number, call.argument('limit') as number, call.argument('albumMode') as string ?? 'photoOnly'));
         break;
       case 'wallAlbumThumbnail':
-        result.success(await this.photoWall.thumbnail(call.argument('id') as string, call.argument('size') as number));
+        result.success(await this.photoWall.thumbnail(call.argument('id') as string, call.argument('size') as number,
+          call.argument('albumMode') as string ?? 'photoOnly'));
         break;
       case 'wallAlbumAuthorize': {
         const uri = call.argument('id') as string;
         const requestId = call.argument('requestId') as string | null;
-        const visit = typeof requestId === 'string' ? PhotoSourceSession.album(requestId, 'photoOnly',
+        const mode = call.argument('albumMode') as string ?? 'photoOnly';
+        const visit = typeof requestId === 'string' ? PhotoSourceSession.album(requestId, mode,
           call.argument('maxAssets') as number) : undefined;
-        if ((typeof requestId === 'string' && !visit) || !await this.photoWall.isReadable(uri) ||
+        if ((typeof requestId === 'string' && !visit) || !await this.photoWall.isReadable(uri, mode) ||
             this.disposed || (visit && !visit.isCurrent())) {
           result.success(false);
           break;
@@ -186,13 +190,29 @@ export class MediaChannel implements MethodCallHandler {
         this.essMedia.cancel(call.argument('jobId') as string);
         result.success(null);
         break;
+      case 'prepareLocalMedia':
+        result.success(await prepareLocalMedia(this.context, {
+          sourcePath: call.argument('sourcePath') as string, outputPath: call.argument('outputPath') as string,
+          isVideo: call.argument('isVideo') as boolean, imageQuality: call.argument('imageQuality') as number,
+          videoQuality: call.argument('videoQuality') as string, maxBytes: call.argument('maxBytes') as number,
+          maxWidth: call.argument('maxWidth') as number, maxHeight: call.argument('maxHeight') as number
+        }));
+        break;
+      case 'saveConfirmedMedia':
+        result.success(await this.cameraCapture.saveConfirmed(call.argument('sourcePath') as string, call.argument('isVideo') as boolean));
+        break;
+      case 'releaseCameraCover':
+        CaptureRoute.releaseCover(call.argument('sourcePath') as string);
+        result.success(null);
+        break;
       case 'capturePhoto':
         try {
           result.success(await this.cameraCapture.capture(
             call.argument('destinationPath') as string, call.argument('saveToAlbum') === true,
             call.argument('captureMode') as string, call.argument('videoDestinationPath') as string,
             call.argument('maxRecordingDurationMs') as number, call.argument('reviewVideo') === true,
-            call.argument('confirmText') as string || '使用'));
+            call.argument('confirmText') as string || '使用', call.argument('cameraSession') === true,
+            call.argument('minRecordingDurationMs') as number || 0));
         } catch (error) {
           const captureError = error as CameraCaptureError;
           result.error(captureError.code || 'capture_failed', captureError.message || '拍照失败，请重试。', null);

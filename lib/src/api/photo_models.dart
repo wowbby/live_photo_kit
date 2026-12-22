@@ -63,12 +63,14 @@ class PhotoItem {
       SelectedAsset? selected,
       MediaAsset? media,
       MediaBridge? bridge,
+      _OutputPolicy? outputPolicy,
       Set<EditDraftSession> drafts = const {}})
       : deliveryFiles = List.unmodifiable(deliveryFiles),
         originalFiles = List.unmodifiable(originalFiles),
         _selected = selected,
         _media = media,
         _bridge = bridge,
+        _outputPolicy = outputPolicy,
         _drafts = Set.unmodifiable(drafts);
 
   /// Source album identifier, not a durable authorization to access the album.
@@ -121,6 +123,7 @@ class PhotoItem {
   final SelectedAsset? _selected;
   final MediaAsset? _media;
   final MediaBridge? _bridge;
+  final _OutputPolicy? _outputPolicy;
   final Set<EditDraftSession> _drafts;
   _ResultLifetime? _lifetime;
 }

@@ -74,12 +74,16 @@ class PhotoPreview {
         // Do not borrow the album entity. Before FutureBuilder has delivered
         // the snapshot, an entity would trigger a fresh album thumbnail read.
         final source = item._selected;
+        // A compressed edit has its own pixels. Only pass the original edit
+        // record to the thumbnail if it describes the actual delivered file.
+        final copy = source?.displayedCopy;
+        final showCopy = copy == null || copy.path == item.previewFile.path;
         selected.add(SelectedAsset(
             id: item.sourceId,
             name: item.name,
             previewPath: item.previewFile.path,
-            edit: source?.edit,
-            staticCopy: source?.staticCopy,
+            edit: showCopy ? source?.edit : null,
+            staticCopy: showCopy ? source?.staticCopy : null,
             motionEnabled: item.kind != PhotoKind.still));
       }
       await _withBatchResources(items, includeOriginals: false,

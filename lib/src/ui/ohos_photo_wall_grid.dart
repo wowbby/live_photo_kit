@@ -1,22 +1,36 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../api/photo_picker_options.dart';
 import '../media/media_bridge.dart';
+import 'album_video_duration.dart';
 import 'photo_thumbnail.dart';
 import 'photo_wall_album_style.dart';
 import 'photo_wall_grid_marks.dart';
 
 const ohosWallChannel = MethodChannel('live_photo_kit/media');
-typedef WallPhoto = ({String id, bool moving});
+typedef WallPhoto = ({String id, bool moving, int? videoSeconds});
 const _pageSize = 60;
 
-Future<List<WallPhoto>> readWallPhotos(String albumId, int offset) async {
-  final page = await ohosWallChannel.invokeListMethod<Object?>('wallAlbumPage',
-      {'albumId': albumId, 'offset': offset, 'limit': _pageSize});
+Future<List<WallPhoto>> readWallPhotos(String albumId, int offset,
+    {PhotoMediaMode mode = PhotoMediaMode.photoOnly}) async {
+  final page =
+      await ohosWallChannel.invokeListMethod<Object?>('wallAlbumPage', {
+    'albumId': albumId,
+    'offset': offset,
+    'limit': _pageSize,
+    if (mode != PhotoMediaMode.photoOnly) 'albumMode': mode.name
+  });
   if (page == null) throw StateError('图库未返回照片列表。');
   return [
     for (final item in page.cast<Map>())
-      (id: item['id'] as String, moving: item['moving'] == true)
+      (
+        id: item['id'] as String,
+        moving: item['moving'] == true,
+        videoSeconds: item['video'] == true
+            ? ((item['durationMs'] as num? ?? 0) / 1000).round()
+            : null
+      )
   ];
 }
 
@@ -24,6 +38,8 @@ class OhosPhotoWallGrid extends StatefulWidget {
   const OhosPhotoWallGrid({
     super.key,
     required this.albumId,
+    this.mode = PhotoMediaMode.photoOnly,
+    this.dark = false,
     required this.selectedIds,
     required this.assetFor,
     required this.allowLivePhoto,
@@ -32,6 +48,8 @@ class OhosPhotoWallGrid extends StatefulWidget {
     required this.onAccessError,
   });
   final String albumId;
+  final PhotoMediaMode mode;
+  final bool dark;
   final List<String> selectedIds;
   final SelectedAsset Function(String) assetFor;
   final bool allowLivePhoto;
@@ -79,7 +97,8 @@ class _OhosPhotoWallGridState extends State<OhosPhotoWallGrid> {
       _error = null;
     });
     try {
-      final photos = await readWallPhotos(widget.albumId, _offset);
+      final photos =
+          await readWallPhotos(widget.albumId, _offset, mode: widget.mode);
       if (!mounted) return;
       setState(() {
         _offset += photos.length;
@@ -104,7 +123,14 @@ class _OhosPhotoWallGridState extends State<OhosPhotoWallGrid> {
       return Center(
           child: _loading
               ? const CircularProgressIndicator()
-              : const Text('相册中暂无照片', style: TextStyle(color: Colors.black54)));
+              : Text(
+                  switch (widget.mode) {
+                    PhotoMediaMode.photoOnly => '相册中暂无照片',
+                    PhotoMediaMode.videoOnly => '相册中暂无视频',
+                    PhotoMediaMode.photoAndVideo => '相册中暂无照片或视频',
+                  },
+                  style: TextStyle(
+                      color: widget.dark ? Colors.white70 : Colors.black54)));
     }
     return Column(children: [
       if (_error != null)
@@ -134,6 +160,7 @@ class _OhosPhotoWallGridState extends State<OhosPhotoWallGrid> {
               final photo = _photos[full ? index : _photos.length - index - 1];
               final asset = widget.assetFor(photo.id);
               final selected = widget.selectedIds.contains(photo.id);
+              final kind = photo.videoSeconds == null ? '照片' : '视频';
               final pixels = (edge * MediaQuery.devicePixelRatioOf(context))
                   .ceil()
                   .clamp(32, 512);
@@ -147,15 +174,18 @@ class _OhosPhotoWallGridState extends State<OhosPhotoWallGrid> {
                           photo.id, _photos.map((p) => p.id).toList()),
                       child: Semantics(
                           image: true,
-                          label: '预览照片',
+                          label: '预览$kind',
                           child: asset.displayedCopy != null
                               ? PhotoThumbnail(selected: asset)
                               : _Thumbnail(
                                   key: ValueKey((photo.id, pixels)),
                                   id: photo.id,
+                                  mode: widget.mode,
                                   size: pixels,
                                   onAccessError: widget.onAccessError))),
-                  if (photo.moving &&
+                  if (photo.videoSeconds != null)
+                    AlbumVideoDuration(seconds: photo.videoSeconds!)
+                  else if (photo.moving &&
                       widget.allowLivePhoto &&
                       !asset.displaysStatic)
                     const PhotoWallLiveMark(),
@@ -165,7 +195,8 @@ class _OhosPhotoWallGridState extends State<OhosPhotoWallGrid> {
                       child: PhotoWallSelectionMark(
                           key: ValueKey('album-select-${photo.id}'),
                           selected: selected,
-                          semanticLabel: selected ? '取消选择照片' : '选择照片',
+                          semanticLabel: selected ? '取消选择$kind' : '选择$kind',
+                          targetSize: (edge * .65).clamp(0.0, 48.0),
                           onTap: () => widget.onSelect(photo.id))),
                 ]),
               );
@@ -182,9 +213,11 @@ class _Thumbnail extends StatefulWidget {
       {super.key,
       required this.id,
       required this.size,
+      required this.mode,
       required this.onAccessError});
   final String id;
   final int size;
+  final PhotoMediaMode mode;
   final ValueChanged<Object> onAccessError;
   @override
   State<_Thumbnail> createState() => _ThumbnailState();
@@ -194,8 +227,13 @@ class _ThumbnailState extends State<_Thumbnail> {
   late final _bytes = _load();
   Future<Uint8List?> _load() async {
     try {
-      return await ohosWallChannel.invokeMethod<Uint8List>(
-          'wallAlbumThumbnail', {'id': widget.id, 'size': widget.size});
+      return await ohosWallChannel
+          .invokeMethod<Uint8List>('wallAlbumThumbnail', {
+        'id': widget.id,
+        'size': widget.size,
+        if (widget.mode != PhotoMediaMode.photoOnly)
+          'albumMode': widget.mode.name
+      });
     } catch (error) {
       if (mounted) widget.onAccessError(error);
       return null;

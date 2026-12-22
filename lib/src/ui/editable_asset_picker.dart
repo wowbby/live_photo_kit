@@ -19,6 +19,7 @@ import '../media/photo_preparation.dart';
 import 'media_style.dart';
 import 'photo_wall_album_style.dart';
 import 'photo_wall_grid_marks.dart';
+import 'album_video_duration.dart';
 
 /// Keeps edits local to this picker visit. Only the final result leaves it.
 class EditableAssetPickerDelegate
@@ -41,7 +42,9 @@ class EditableAssetPickerDelegate
         _selectionOrder = initialSelection.map((a) => a.id).toList(),
         super(
           gridCount:
-              bridge.options.photoWallAlbum ? PhotoWallAlbumStyle.columns : 4,
+              bridge.options.photoWallAlbum || bridge.options.usePhotoWallGrid
+                  ? PhotoWallAlbumStyle.columns
+                  : 4,
           pickerTheme: bridge.options.photoWallAlbum
               ? PhotoWallAlbumStyle.theme
               : MediaStyle.theme,
@@ -62,18 +65,20 @@ class EditableAssetPickerDelegate
 
   final MediaBridge bridge;
   bool get _photoWall => bridge.options.photoWallAlbum;
+  // Reuse tile geometry and marks without changing preview, completion or uploads.
+  bool get _wallGrid => _photoWall || bridge.options.usePhotoWallGrid;
 
   @override
-  Color get thumbnailPlaceholderColor => _photoWall
+  Color get thumbnailPlaceholderColor => _wallGrid
       ? PhotoWallAlbumStyle.thumbnailPlaceholder
       : super.thumbnailPlaceholderColor;
 
   @override
   double get itemSpacing =>
-      _photoWall ? PhotoWallAlbumStyle.gridSpacing : super.itemSpacing;
+      _wallGrid ? PhotoWallAlbumStyle.gridSpacing : super.itemSpacing;
 
   @override
-  Widget assetsGridBuilder(BuildContext context) => _photoWall
+  Widget assetsGridBuilder(BuildContext context) => _wallGrid
       ? Padding(
           padding: const EdgeInsets.symmetric(
               horizontal: PhotoWallAlbumStyle.gridInset),
@@ -90,9 +95,16 @@ class EditableAssetPickerDelegate
 
   @override
   Widget buildLivePhotoIndicator(BuildContext context, AssetEntity asset) =>
-      _photoWall
+      _wallGrid
           ? const PhotoWallLiveMark()
           : super.buildLivePhotoIndicator(context, asset);
+
+  @override
+  Widget videoIndicator(BuildContext context, AssetEntity asset) =>
+      bridge.options.usePhotoWallGrid
+          ? AlbumVideoDuration(seconds: asset.duration)
+          : super.videoIndicator(context, asset);
+
   final bool enableCamera, saveCapturedToAlbum;
   bool _capturing = false;
   bool _checkingVideo = false;
@@ -537,7 +549,7 @@ class EditableAssetPickerDelegate
 
   @override
   Widget loadingIndicator(BuildContext context) {
-    if (_photoWall && !provider.isAssetsEmpty) {
+    if (_wallGrid && !provider.isAssetsEmpty) {
       // The SDK can mount the real grid and toolbar before its asynchronous
       // album count arrives. In that case it calls us *inside* the padded grid.
       final insideGrid = provider.hasAssetsToDisplay;
@@ -816,7 +828,7 @@ class EditableAssetPickerDelegate
     // A rounded inner corner leaves the centre free for preview while the
     // selection target still spans 48 logical pixels on narrow phones.
     final gridWidth = MediaQuery.sizeOf(context).width -
-        (_photoWall ? 2 * PhotoWallAlbumStyle.gridInset : 0);
+        (_wallGrid ? 2 * PhotoWallAlbumStyle.gridInset : 0);
     final cellWidth = (gridWidth - (gridCount - 1) * itemSpacing) / gridCount;
     final targetSize = (cellWidth * .65).clamp(0.0, 48.0);
     final indicator = AnimatedBuilder(
@@ -826,7 +838,7 @@ class EditableAssetPickerDelegate
         final label =
             '${order != null ? '取消选择' : '选择'}${asset.type == AssetType.video ? '视频' : '照片'}';
         void toggle() => selectAsset(context, asset, index, order != null);
-        final corner = _photoWall
+        final corner = _wallGrid
             ? PhotoWallSelectionMark(
                 key: ValueKey('album-select-${asset.id}'),
                 selected: order != null,
@@ -846,7 +858,7 @@ class EditableAssetPickerDelegate
             : firstAlbumSelection(asset, corner);
       },
     );
-    return _photoWall
+    return _wallGrid
         ? Positioned(bottom: 0, right: 0, child: indicator)
         : PositionedDirectional(top: 0, end: 0, child: indicator);
   }
@@ -858,7 +870,7 @@ class EditableAssetPickerDelegate
           excludeFromSemantics: true,
           behavior: HitTestBehavior.opaque,
           onTap: () => viewAsset(context, index, asset),
-          child: _photoWall
+          child: _wallGrid
               ? const SizedBox.expand()
               : AnimatedBuilder(
                   animation: Listenable.merge([provider, _revision]),
@@ -899,7 +911,7 @@ class EditableAssetPickerDelegate
   Widget _albumCell(AssetEntity asset, Widget child) {
     final cell =
         assetFor(asset).displaysStatic ? child : groupAlbumCell(asset, child);
-    return _photoWall
+    return _wallGrid
         ? ClipRRect(
             borderRadius: BorderRadius.circular(PhotoWallAlbumStyle.tileRadius),
             child: ColoredBox(color: thumbnailPlaceholderColor, child: cell))

@@ -16,6 +16,26 @@ function chooseProfile(profiles: camera.Profile[], width: number, height: number
   return profiles.slice().sort((a: camera.Profile, b: camera.Profile) => score(a) - score(b))[0];
 }
 
+// Input and output are physical pixels. A single uniform scale is applied
+// after the CameraKit rotation, independent of the current display or fold.
+export function previewSurfaceRect(width: number, height: number, size: camera.Size, angle: number,
+  cameraSession: boolean): SurfaceRect {
+  const swap = angle % 180 === 90;
+  const frameWidth = swap ? size.height : size.width;
+  const frameHeight = swap ? size.width : size.height;
+  const fit = Math.min(width / frameWidth, height / frameHeight);
+  const fill = Math.max(width / frameWidth, height / frameHeight);
+  // Flutter uses cover for portrait and contain for square or wider windows.
+  const scale = cameraSession && width < height ? fill : fit;
+  const surfaceWidth = Math.max(1, Math.round(frameWidth * scale));
+  const surfaceHeight = Math.max(1, Math.round(frameHeight * scale));
+  return {
+    surfaceWidth, surfaceHeight,
+    offsetX: Math.round((width - surfaceWidth) / 2),
+    offsetY: Math.round((height - surfaceHeight) / 2)
+  };
+}
+
 // Called sequentially by the page, including during cancellation and teardown.
 export class RecordingCamera {
   private manager: camera.CameraManager;
@@ -67,23 +87,35 @@ export class RecordingCamera {
     } catch (_) { return []; }
   }
 
+  zoomRatio(): number { return this.zoom; }
+
   setZoom(ratio: number): boolean {
-    if (!this.zoomStops().includes(ratio)) return false;
+    if (!Number.isFinite(ratio) || ratio <= 0) return false;
     try {
-      (this.session as camera.VideoSession).setZoomRatio(ratio);
-      this.zoom = ratio;
+      const controls = this.session as camera.VideoSession;
+      const range = controls.getZoomRatioRange();
+      if (range.length !== 2 || (!this.request.cameraSession && !this.zoomStops().includes(ratio))) return false;
+      const next = Math.min(range[1], Math.max(range[0], ratio));
+      if (Math.abs(this.zoom - next) < 0.001) return true;
+      controls.setZoomRatio(next);
+      this.zoom = next;
       return true;
     } catch (_) { return false; }
   }
 
+  private lightMode(): camera.FlashMode {
+    if (this.request.cameraSession && this.photo && !this.output) return camera.FlashMode.FLASH_MODE_OPEN;
+    return camera.FlashMode.FLASH_MODE_ALWAYS_OPEN;
+  }
+
   canLight(): boolean {
-    try { return (this.session as camera.VideoSession).isFlashModeSupported(camera.FlashMode.FLASH_MODE_ALWAYS_OPEN); }
+    try { return (this.session as camera.VideoSession).isFlashModeSupported(this.lightMode()); }
     catch (_) { return false; }
   }
 
   setLight(on: boolean): boolean {
     try {
-      (this.session as camera.VideoSession).setFlashMode(on ? camera.FlashMode.FLASH_MODE_ALWAYS_OPEN : camera.FlashMode.FLASH_MODE_CLOSE);
+      (this.session as camera.VideoSession).setFlashMode(on ? this.lightMode() : camera.FlashMode.FLASH_MODE_CLOSE);
       this.light = on;
       return true;
     } catch (_) { return false; }
@@ -120,9 +152,11 @@ export class RecordingCamera {
     this.resizePreview();
     this.preview = this.manager.createPreviewOutput(pp, this.controller.getXComponentSurfaceId());
     this.session.addOutput(this.preview);
+    const photos = capability.photoProfiles.filter((item: camera.Profile) => item.format === camera.CameraFormat.CAMERA_FORMAT_JPEG);
+    const wide = this.request.cameraSession ?
+      photos.filter((item: camera.Profile) => item.size.width * height === item.size.height * width) : [];
     if (still) {
-      const photos = capability.photoProfiles.filter((item: camera.Profile) => item.format === camera.CameraFormat.CAMERA_FORMAT_JPEG);
-      const profile = chooseProfile(photos, 3264, 2448);
+      const profile = chooseProfile(wide.length ? wide : photos, 3264, 2448);
       this.photo = this.manager.createPhotoOutput(profile);
       this.session.addOutput(this.photo);
     } else if (videoProfile) {
@@ -148,9 +182,26 @@ export class RecordingCamera {
       await this.recorder.prepare(config);
       this.output = this.manager.createVideoOutput(videoProfile, await this.recorder.getInputSurface());
       this.session.addOutput(this.output);
+      // Snapshot directly from the video session where supported. Other cameras
+      // switch to a still session at shutter time and carry the exact zoom across.
+      if (this.request.cameraSession && this.request.mode === 'photoAndVideo' && photos.length > 0) {
+        let extra: camera.PhotoOutput | undefined;
+        try {
+          extra = this.manager.createPhotoOutput(chooseProfile(wide.length ? wide : photos, 3264, 2448));
+          if (this.session.canAddOutput(extra)) {
+            this.session.addOutput(extra);
+            this.photo = extra;
+          }
+        } catch (_) { /* Concurrent streams are optional. */ }
+        if (extra && !this.photo) await extra.release().catch(() => {});
+      }
     }
     await this.session.commitConfig();
     await this.session.start();
+    if (this.request.cameraSession) {
+      try { this.previewSize = this.preview.getActiveProfile().size; } catch (_) { /* Keep the requested profile. */ }
+      this.resizePreview();
+    }
     const controls = this.session as camera.VideoSession;
     const range = controls.getZoomRatioRange();
     if (range.length === 2 && this.zoom >= range[0] && this.zoom <= range[1]) controls.setZoomRatio(this.zoom);
@@ -168,21 +219,27 @@ export class RecordingCamera {
     if (!size || width <= 0 || height <= 0) return;
     // The camera stream already carries its transform. The surface rectangle
     // is in display pixels and must match the frame after that transform.
-    const swapAxes = (this.cameraOrientation + this.rotation()) % 180 === 90;
-    const frameWidth = swapAxes ? size.height : size.width;
-    const frameHeight = swapAxes ? size.width : size.height;
-    const scale = Math.min(width / frameWidth, height / frameHeight);
-    const surfaceWidth = Math.max(1, Math.round(frameWidth * scale));
-    const surfaceHeight = Math.max(1, Math.round(frameHeight * scale));
-    this.controller.setXComponentSurfaceRect({
-      surfaceWidth, surfaceHeight,
-      offsetX: Math.round((width - surfaceWidth) / 2),
-      offsetY: Math.round((height - surfaceHeight) / 2)
-    });
+    const displayAngle = this.rotation();
+    let angle = this.cameraOrientation + displayAngle;
+    if (this.request.cameraSession && this.preview) {
+      // A fold can change the display rotation without creating a new camera
+      // stream. Apply the same transform used to size the surface on each change.
+      try {
+        const transform = this.preview.getPreviewRotation(displayAngle);
+        if (Number.isFinite(transform)) {
+          this.preview.setPreviewRotation(transform, false);
+          angle = transform;
+        }
+      } catch (_) { /* The configured sensor transform is the fallback. */ }
+    }
+    this.controller.setXComponentSurfaceRect(previewSurfaceRect(width, height, size, angle, this.request.cameraSession));
   }
 
   async start(): Promise<void> {
     if (!this.recorder || !this.output) throw new Error('录像未就绪。');
+    if (this.request.cameraSession && this.front && deviceInfo.sdkApiVersion >= 15 && this.output.isMirrorSupported()) {
+      this.output.enableMirror(true);
+    }
     await this.recorder.updateRotation(this.output.getVideoRotation(this.rotation()));
     await this.output.start();
     await this.recorder.start();
@@ -194,11 +251,29 @@ export class RecordingCamera {
     await this.output.stop();
   }
 
+  async meetsMinimum(minimumMs: number): Promise<boolean> {
+    if (!this.file) return false;
+    // Check the finalized container rather than the touch or timer duration.
+    const input = await fs.open(this.request.videoPath, fs.OpenMode.READ_ONLY | fs.OpenMode.NOFOLLOW);
+    try {
+      const extractor = await media.createAVMetadataExtractor();
+      try {
+        const length = (await fs.stat(input.fd)).size;
+        if (!length) return false;
+        extractor.fdSrc = { fd: input.fd, offset: 0, length };
+        const duration = Number((await extractor.fetchMetadata()).duration);
+        return duration > 0 && duration >= minimumMs;
+      } finally { await extractor.release(); }
+    } finally { await fs.close(input); }
+  }
+
   async snapshot(): Promise<void> {
     // Query still-specific capabilities instead of assuming the video session
     // supports a concurrent full-resolution image stream.
-    await this.release();
-    await this.configure(true, true);
+    if (!this.request.cameraSession || !this.photo) {
+      await this.release();
+      await this.configure(true, true);
+    }
     const photo = this.photo as camera.PhotoOutput;
     await new Promise<void>((resolve, reject) => {
       let expired = false;
@@ -217,7 +292,9 @@ export class RecordingCamera {
         } catch (failure) { reject(failure as Error); }
         finally { await result.release(); }
       });
-      photo.capture({ rotation: photo.getPhotoRotation(this.rotation()) }).catch((error: Error) => {
+      const settings: camera.PhotoCaptureSetting = { rotation: photo.getPhotoRotation(this.rotation()) };
+      if (this.request.cameraSession && this.front && photo.isMirrorSupported()) settings.mirror = true;
+      photo.capture(settings).catch((error: Error) => {
         expired = true;
         clearTimeout(timeout);
         reject(error);

@@ -80,6 +80,13 @@ final class LivePhotoMediaAdapter {
     private let currentImages = CurrentAlbumImageExport()
     private let currentMedia = CurrentAlbumMediaExport()
     private let essMedia = EssMediaNormalizer()
+    private let localJobs: OperationQueue = {
+        let queue = OperationQueue()
+        queue.name = "live_photo_kit.local_media"
+        queue.qualityOfService = .userInitiated
+        queue.maxConcurrentOperationCount = 1
+        return queue
+    }()
     // The Flutter draft owns these files. Cache their identities only so both
     // preview routes can authenticate the exact pair returned by this adapter.
     private var draftPairs: [String: CacheEntry] = [:]
@@ -114,6 +121,7 @@ final class LivePhotoMediaAdapter {
         currentImages.dispose()
         currentMedia.dispose()
         essMedia.cancelAll()
+        localJobs.cancelAllOperations()
         gridThumbnails.dispose()
         let callbacks = Array(activeResults.values)
         activeResults.removeAll()
@@ -174,6 +182,29 @@ final class LivePhotoMediaAdapter {
             }
         case "cancelLocalAlbumGridThumbnail":
             if let id = args["requestId"] as? Int { gridThumbnails.cancel(clientID: id) }
+            result(nil)
+        case "prepareLocalMedia":
+            guard let request = try? LocalMediaProcessor(args) else {
+                result(error("invalid_arguments", "本地媒体处理参数无效。")); return
+            }
+            let job = BlockOperation()
+            job.addExecutionBlock { [weak job] in
+                let outcome = Result { try request.prepare { job?.isCancelled != false } }
+                DispatchQueue.main.async {
+                    switch outcome {
+                    case .success(let info): result(info)
+                    case .failure: result(self.error("conversion_failed", "无法处理所选文件，请重试。"))
+                    }
+                }
+            }
+            localJobs.addOperation(job)
+        case "saveConfirmedMedia":
+            guard let source = args["sourcePath"] as? String, let video = args["isVideo"] as? Bool else {
+                result(error("invalid_arguments", "缺少待保存文件。")); return
+            }
+            saveConfirmedMedia(source: source, video: video, result: result)
+        case "releaseCameraCover":
+            if let path = args["sourcePath"] as? String { captureCoordinator.releaseCameraCover(path: path) }
             result(nil)
         case "capturePhoto":
             guard !previewPresented else {
@@ -949,6 +980,46 @@ final class LivePhotoMediaAdapter {
 
     private func reply(_ result: @escaping FlutterResult, error: Error?, code: String, message: String? = nil) {
         DispatchQueue.main.async { result(self.error(code, message ?? error?.localizedDescription ?? "操作失败。")) }
+    }
+
+    /// The new camera flow writes to Photos only after the user has accepted
+    /// the final (possibly edited or compressed) draft and size checks passed.
+    private func saveConfirmedMedia(source: String, video: Bool, result: @escaping FlutterResult) {
+        let url = URL(fileURLWithPath: source)
+        guard url.pathComponents.contains(".photo_kit_drafts"),
+              (video ? ["mp4"] : ["jpg", "jpeg", "png"]).contains(url.pathExtension.lowercased()) else {
+            result(error("invalid_arguments", "文件不是可保存的拍摄草稿。")); return
+        }
+        guard let input = try? LocalImportSource(path: source) else {
+            result(error("source_unavailable", "拍摄草稿无法读取。")); return
+        }
+        guard let usage = Bundle.main.object(forInfoDictionaryKey: "NSPhotoLibraryAddUsageDescription") as? String,
+              !usage.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            result(error("permission_denied", "宿主未配置相册写入权限。")); return
+        }
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+            DispatchQueue.main.async {
+                guard !self.disposed else { return }
+                guard status == .authorized || status == .limited else {
+                    result(self.error("permission_denied", "未授权添加到相册。")); return
+                }
+                guard (try? input.validate()) != nil else {
+                    result(self.error("source_unavailable", "拍摄草稿无法读取。")); return
+                }
+                PHPhotoLibrary.shared().performChanges {
+                    // The caller retains the source until completion. Do not let Photos move it.
+                    let request = PHAssetCreationRequest.forAsset()
+                    let options = PHAssetResourceCreationOptions()
+                    options.shouldMoveFile = false
+                    request.addResource(with: video ? .video : .photo, fileURL: url, options: options)
+                } completionHandler: { success, _ in
+                    DispatchQueue.main.async {
+                        if success, (try? input.validate()) != nil { result(true) }
+                        else { result(self.error("storage_failed", "未能将文件保存到相册。")) }
+                    }
+                }
+            }
+        }
     }
 
     private func error(_ code: String, _ message: String) -> FlutterError {

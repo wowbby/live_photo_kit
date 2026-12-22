@@ -39,6 +39,7 @@ class LivePhotoKitPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activity
     private lateinit var context: Context
     private var channel: MethodChannel? = null
     private var essMedia: EssMediaNormalizer? = null
+    private var localMedia: LocalMediaProcessor? = null
     private var captureCoordinator: CaptureCoordinator? = null
     private val importedPairs = mutableMapOf<String, String>()
     private val importedSizes = mutableMapOf<String, Long>()
@@ -74,6 +75,16 @@ class LivePhotoKitPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activity
                 val result = OwnedResult(reply)
                 pendingReplies.add(result)
                 when (call.method) {
+                    "prepareLocalMedia" -> {
+                        val processor = localMedia ?: LocalMediaProcessor(context).also { localMedia = it }
+                        processor.prepare(call, result)
+                    }
+                    "saveConfirmedMedia" -> captureCoordinator?.saveConfirmed(call, result)
+                        ?: result.error("activity_unavailable", "相机未初始化", null)
+                    "releaseCameraCover" -> {
+                        call.argument<String>("sourcePath")?.let { captureCoordinator?.releaseCover(it) }
+                        result.success(null)
+                    }
                     "normalizeEssMedia" -> {
                         val normalizer = essMedia ?: EssMediaNormalizer(context).also { essMedia = it }
                         normalizer.normalize(call, result)
@@ -137,6 +148,8 @@ class LivePhotoKitPlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activity
     }
 
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
+        localMedia?.close()
+        localMedia = null
         essMedia?.close()
         essMedia = null
         captureCoordinator?.close()

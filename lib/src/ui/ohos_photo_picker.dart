@@ -88,6 +88,14 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
       widget.bridge.options.photoWallAlbum &&
       widget.bridge.options.albumMode == PhotoMediaMode.photoOnly &&
       !widget.referencesOnly;
+  // Local lists can reuse the wall gallery only with an existing full grant.
+  // Host-owned URI pickers and limited-access visits stay on the system grid.
+  bool get _localGrid =>
+      widget.bridge.options.usePhotoWallGrid &&
+      !_isWallAlbum &&
+      !widget.referencesOnly &&
+      widget.selectionRequestId == null;
+  PhotoMediaMode get _mode => widget.bridge.options.albumMode;
   bool? _directWall;
   bool _checkingAccess = false;
   String _wallAlbumId = '';
@@ -95,7 +103,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   int _pendingSelections = 0;
 
   Future<void> _checkWallAccess({bool request = false}) async {
-    if (_checkingAccess || !_isWallAlbum || _closing) return;
+    if (_checkingAccess || !(_isWallAlbum || _localGrid) || _closing) return;
     _checkingAccess = true;
     bool granted = false;
     try {
@@ -136,6 +144,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
           await ohosWallChannel.invokeMethod<bool>('wallAlbumAuthorize', {
         'id': asset.id,
         'maxAssets': widget.maxAssets,
+        if (_mode != PhotoMediaMode.photoOnly) 'albumMode': _mode.name,
         if (widget.selectionRequestId != null)
           'requestId': widget.selectionRequestId,
       });
@@ -180,8 +189,12 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
     if (_choosingAlbum || _closing) return;
     setState(() => _choosingAlbum = true);
     try {
-      final albums =
-          await ohosWallChannel.invokeListMethod<Map>('wallAlbums') ?? const [];
+      final albums = await ohosWallChannel.invokeListMethod<Map>(
+              'wallAlbums',
+              _mode == PhotoMediaMode.photoOnly
+                  ? null
+                  : {'albumMode': _mode.name}) ??
+          const [];
       if (!mounted || _closing || _directWall != true) return;
       final available = <String, String>{
         '': '最近项目',
@@ -256,7 +269,9 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    if (_isWallAlbum) unawaited(_checkWallAccess(request: true));
+    if (_isWallAlbum || _localGrid) {
+      unawaited(_checkWallAccess(request: _isWallAlbum));
+    }
     widget.bridge.preparation.addListener(_preparationChanged);
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
@@ -725,9 +740,10 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
             validateSelection:
                 direct ? (asset, _) => _authorizeWall(asset) : null,
             loadMore: direct && albumCandidates != null
-                ? (loaded) async => (await readWallPhotos(albumId, loaded))
-                    .map((p) => _asset(p.id))
-                    .toList()
+                ? (loaded) async =>
+                    (await readWallPhotos(albumId, loaded, mode: _mode))
+                        .map((p) => _asset(p.id))
+                        .toList()
                 : null,
             maxSelection: widget.maxAssets,
             editOnEntry: edit,
@@ -1028,12 +1044,14 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
               top: false,
               child: Column(children: [
                 Expanded(
-                  child: wallAlbum && _directWall == null
+                  child: (wallAlbum || _localGrid) && _directWall == null
                       ? const Center(child: CircularProgressIndicator())
                       : _directWall == true
                           ? OhosPhotoWallGrid(
                               key: ValueKey(_wallAlbumId),
                               albumId: _wallAlbumId,
+                              mode: _mode,
+                              dark: _localGrid,
                               selectedIds: _ids,
                               allowLivePhoto:
                                   widget.bridge.options.allowLivePhoto,
@@ -1056,6 +1074,12 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                                 if (widget.selectionRequestId != null &&
                                     !widget.referencesOnly)
                                   'editableAlbum': true,
+                                if (_localGrid) ...{
+                                  'usePhotoWallGrid': true,
+                                  'gridInset': PhotoWallAlbumStyle.gridInset,
+                                  'photoWallAccent':
+                                      _arkColor(PhotoWallAlbumStyle.accentArgb),
+                                },
                                 if (wallAlbum) ...{
                                   'photoWallAlbum': true,
                                   'photoWallAccent':

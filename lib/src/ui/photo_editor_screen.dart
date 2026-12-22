@@ -5,6 +5,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../api/camera_options.dart';
 import '../api/photo_crop_ratio.dart';
 import '../media/media_asset.dart';
 import '../media/media_bridge.dart';
@@ -12,6 +13,8 @@ import '../media/photo_edit.dart';
 import '../media/photo_editor_service.dart';
 import 'media_style.dart';
 import 'photo_wall_crop_controls.dart';
+
+part 'camera_editor_controls.dart';
 
 enum _Tool { crop, draw, text }
 
@@ -23,6 +26,9 @@ class PhotoEditorScreen extends StatefulWidget {
     required this.original,
     this.initialEdit,
     this.startInCropMode = false,
+    this.onCaptureUse,
+    this.onRetake,
+    this.onCoverReady,
   });
 
   final MediaBridge bridge;
@@ -30,6 +36,8 @@ class PhotoEditorScreen extends StatefulWidget {
   final MediaAsset original;
   final PhotoEditResult? initialEdit;
   final bool startInCropMode;
+  final Future<void> Function(SelectedAsset)? onCaptureUse;
+  final VoidCallback? onRetake, onCoverReady;
 
   @override
   State<PhotoEditorScreen> createState() => _PhotoEditorScreenState();
@@ -60,13 +68,22 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
   int _labelSequence = 0;
 
   bool get _photoWall => widget.bridge.options.photoWallAlbum;
+  bool get _camera => widget.onCaptureUse != null;
+  PhotoEditorOptions? get _config =>
+      _photoWall || !widget.bridge.options.allowEditing
+          ? null
+          : widget.bridge.options.editorOptions;
 
   @override
   void initState() {
     super.initState();
-    if (_photoWall ||
-        widget.startInCropMode ||
-        widget.bridge.options.defaultCropRatio != null) {
+    if (_config != null
+        ? (_config!.tools.contains(PhotoEditorTool.crop) &&
+            (_config!.startInCropMode || widget.startInCropMode))
+        : (!_camera &&
+            (_photoWall ||
+                widget.startInCropMode ||
+                widget.bridge.options.defaultCropRatio != null))) {
       _tool = _Tool.crop;
     }
     _gridOpacity = AnimationController(
@@ -103,8 +120,12 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
       setState(() {
         _image?.dispose();
         _image = image;
-        final preset = widget.bridge.options.defaultCropRatio ??
-            (_photoWall ? PhotoCropRatio.portrait : null);
+        final preset = _config != null
+            ? (_tool == _Tool.crop
+                ? _config!.defaultCropRatio ?? _config!.cropRatios.first
+                : null)
+            : widget.bridge.options.defaultCropRatio ??
+                (_photoWall ? PhotoCropRatio.portrait : null);
         if (widget.initialEdit == null && preset != null) {
           _recipe = _presetCrop(_recipe, preset);
         } else if (_photoWall &&
@@ -118,7 +139,14 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
         setState(() => _error = '无法打开原始图片：${describeMediaError(error)}');
       }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted) {
+        setState(() => _loading = false);
+        if (widget.onCoverReady != null) {
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) widget.onCoverReady!();
+          });
+        }
+      }
     }
   }
 
@@ -168,10 +196,24 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
           asset: original,
           recipe: _recipe,
           directory: await bridge.editDirectory());
+      if (_camera && _recipe.isIdentity) {
+        await widget.onCaptureUse!(widget.selected);
+        return;
+      }
       final result = bridge.preparation.isUploading
           ? await bridge.withRetainedResources(original, render)
           : await render();
-      if (mounted) Navigator.pop(context, result);
+      if (!mounted) return;
+      if (_camera) {
+        try {
+          await widget.onCaptureUse!(widget.selected.withEdit(result));
+        } catch (_) {
+          await bridge.discardCaptureReviewEdits({result.path});
+          rethrow;
+        }
+      } else {
+        Navigator.pop(context, result);
+      }
     } catch (error) {
       if (mounted) {
         setState(() {
@@ -924,6 +966,7 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
 
   @override
   Widget build(BuildContext context) {
+    if (_camera || _config != null) return _configuredEditor(context);
     final padding = MediaQuery.paddingOf(context);
     final headerHeight =
         math.max(48.0, MediaQuery.textScalerOf(context).scale(16) * 1.5 + 12);

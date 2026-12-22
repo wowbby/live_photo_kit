@@ -88,6 +88,70 @@ void main() {
     messenger.setMockMethodCallHandler(channel, null);
     await root.delete(recursive: true);
   });
+
+  testWidgets(
+      'compression keeps smaller originals and cleans larger temporary copies',
+      (tester) async {
+    await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+    final context = tester.element(find.byType(SizedBox).first);
+    final outputs = <File>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'prepareLocalMedia');
+      final out = File(call.arguments['outputPath'] as String);
+      outputs.add(out);
+      await out.writeAsBytes([4, 5, 6, 7]);
+      return {'width': 10, 'height': 10, 'durationMs': 4000};
+    });
+    await tester.runAsync(() async {
+      final result = await openPhotoPicker(context,
+          bridge: _Album(root, ['photo', 'video']),
+          options: const PhotoPickerOptions(
+              albumMode: PhotoMediaMode.photoAndVideo,
+              outputOptions: PhotoOutputOptions(
+                  enableImageCompression: true, enableVideoCompression: true)));
+      expect(outputs, hasLength(2));
+      expect(
+          result.items.map((item) => item.deliveryFiles.single.bytes), [1, 3]);
+      expect(outputs.where((file) => file.existsSync()), isEmpty);
+      await result.dispose();
+    });
+  });
+
+  for (final compress in [true, false]) {
+    testWidgets(
+        'album output limit rejects oversized delivery, compression $compress',
+        (tester) async {
+      await tester.pumpWidget(const MaterialApp(home: SizedBox()));
+      final context = tester.element(find.byType(SizedBox).first);
+      var attempts = 0;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'prepareLocalMedia');
+        attempts++;
+        final args = call.arguments as Map;
+        await File(args['outputPath'] as String).writeAsBytes([5, 6]);
+        return {'width': 10, 'height': 12, 'durationMs': 4000};
+      });
+      await tester.runAsync(() async {
+        await expectLater(
+            openPhotoPicker(context,
+                bridge: _Album(root, ['video']),
+                options: PhotoPickerOptions(
+                    albumMode: PhotoMediaMode.videoOnly,
+                    outputOptions: PhotoOutputOptions(
+                        maxVideoBytes: 1, enableVideoCompression: compress))),
+            throwsA(isA<PhotoKitException>().having((e) => e.message, 'limit',
+                contains(compress ? '视频压缩后仍超过' : '视频超过'))));
+        expect(attempts, compress ? 1 : 0);
+        expect(
+            root
+                .listSync(recursive: true)
+                .where((e) => e.path.contains('photo_edit_output_')),
+            isEmpty);
+        expect(await File('${root.path}/clip.mp4').readAsBytes(), [1, 2, 3]);
+      });
+    });
+  }
+
   for (final (options, ids, allowed) in [
     (const PhotoPickerOptions(), ['video'], false),
     (

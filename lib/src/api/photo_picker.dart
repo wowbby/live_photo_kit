@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/material.dart';
@@ -18,6 +19,7 @@ import '../media/photo_submission_service.dart';
 import '../media/verified_file_copy.dart';
 import '../ui/photo_preview_screen.dart';
 import '../ui/capture_photo_review.dart';
+import '../ui/camera_session.dart';
 import 'video_asset_picker.dart';
 import 'android_album_picker.dart' as android_album;
 
@@ -25,6 +27,7 @@ import 'photo_picker_options.dart';
 export 'photo_picker_options.dart';
 
 part 'photo_models.dart';
+part 'local_output.dart';
 part 'ohos_editable_album.dart';
 part 'photo_package.dart';
 part 'photo_error.dart';
@@ -170,6 +173,35 @@ class PhotoPicker {
               confirmText: confirmText,
               saveCapturedToAlbum: saveToAlbum));
 
+  /// Opt-in camera flow. Nothing is saved before the final result is accepted.
+  static Future<PhotoPickerResult> openCamera(
+    BuildContext context, {
+    PhotoMediaMode captureMode = PhotoMediaMode.photoOnly,
+    bool allowEditing = false,
+    bool saveToAlbum = false,
+    String confirmText = '使用',
+    PhotoEditorOptions editorOptions = const PhotoEditorOptions(),
+    PhotoOutputOptions outputOptions = const PhotoOutputOptions(),
+    Duration minRecordingDuration = Duration.zero,
+    Duration maxRecordingDuration = const Duration(minutes: 1),
+    Future<void> Function(List<PhotoItem>)? validateSelection,
+  }) =>
+      openPhotoPicker(context,
+          bridge: _bridge,
+          cameraSession: true,
+          cameraOnly: true,
+          validateSelection: validateSelection,
+          options: PhotoPickerOptions(
+              maxCount: 1,
+              allowEditing: allowEditing,
+              saveCapturedToAlbum: saveToAlbum,
+              confirmText: confirmText,
+              captureMode: captureMode,
+              minRecordingDuration: minRecordingDuration,
+              maxRecordingDuration: maxRecordingDuration,
+              editorOptions: editorOptions,
+              outputOptions: outputOptions));
+
   /// Reclaim only expired, inactive, ownership-marked temporary edit sessions.
   /// Original media, durable packages and unmarked legacy edits are excluded.
   static Future<int> cleanupDrafts(
@@ -232,6 +264,11 @@ Future<PhotoPickerResult> capturePhotoResult(MediaBridge bridge,
 }
 
 void _validateOptions(PhotoPickerOptions options) {
+  if (!options.outputOptions.isValid ||
+      options.editorOptions?.isValid == false) {
+    throw const PhotoKitException(
+        PhotoKitErrorCode.invalidArgument, '编辑工具、裁剪比例、压缩质量或文件上限无效。');
+  }
   if (options.requireStillCropOnConfirm && !options.allowEditing) {
     throw const PhotoKitException(
         PhotoKitErrorCode.invalidArgument, '启用静态照片确认裁剪时必须允许编辑。');
@@ -274,6 +311,7 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
     int? reviewInitialIndex,
     Future<void> Function(List<PhotoItem>)? validateSelection,
     Future<void> Function(List<PhotoItem>, PhotoPreparation)? uploadSelection,
+    bool cameraSession = false,
     bool cameraOnly = false}) async {
   final borrowed = <_DraftBorrow>[];
   EditDraftSession? session;
@@ -281,6 +319,12 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
   PhotoPickerResult? output;
   try {
     _validateOptions(options);
+    if (cameraSession &&
+        options.minRecordingDuration.inMilliseconds >=
+            options.maxRecordingDuration.inMilliseconds) {
+      throw const PhotoKitException(
+          PhotoKitErrorCode.invalidArgument, '最短录像时间必须小于最长录像时间。');
+    }
     if (initialSelection.length > options.maxCount) {
       throw const PhotoKitException(
           PhotoKitErrorCode.invalidArgument, '已有选择超过本次上限。');
@@ -345,9 +389,17 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
         uploadSelection != null && options.requireStillCropOnConfirm
             ? android_album.ConfirmedStillCrops()
             : null;
+    final priorOutputs = <String, PhotoItem>{
+      if (reviewInitialIndex != null)
+        for (final item in initialSelection)
+          if (item._outputPolicy != null) item.sourceId: item,
+    };
     Future<void> prepareConfirmation(List<SelectedAsset> assets) async {
       PhotoPickerResult? candidate;
       final originals = _OriginalSnapshots();
+      final local = options.outputOptions.enabled || priorOutputs.isNotEmpty
+          ? _LocalOutput(activeSession)
+          : null;
       try {
         if (options.requireCropOnConfirm) {
           final cropped = await android_album.confirmAndroidImageCrops(
@@ -369,8 +421,8 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
           if (cropped == null) throw const PhotoPreparationCancelled();
           protected = cropped;
         }
-        candidate =
-            createPhotoPickerResult(protected, bridge, drafts: candidates);
+        candidate = createPhotoPickerResult(protected, bridge,
+            drafts: candidates, priorOutputs: priorOutputs);
         candidate._lifetime!.originals = originals;
         if (reviewInitialIndex == null) {
           for (final item
@@ -381,6 +433,13 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
         await _validatePreparedResult(candidate,
             checkCancelled: bridge.preparation.checkCancelled);
         bridge.preparation.checkCancelled();
+        if (local != null) {
+          candidate =
+              await local.prepare(candidate, bridge.preparation.checkCancelled);
+          bridge.preparation.checkCancelled();
+          await _validatePreparedResult(candidate,
+              checkCancelled: bridge.preparation.checkCancelled);
+        }
         await validateSelection?.call(candidate.items);
         bridge.preparation.checkCancelled();
         if (uploadSelection != null) {
@@ -390,6 +449,7 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
         bridge.preparation.checkCancelled();
         prepared = candidate;
       } catch (error) {
+        await local?.rollback();
         if (candidate == null) {
           await originals.release();
         } else {
@@ -426,36 +486,44 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
     return await bridge.withEditDirectory(activeSession.directory, () async {
       try {
         if (!context.mounted) return const PhotoPickerResult.cancelled();
-        final route = cameraOnly
-            ? captureAndReviewPhotos(context,
-                bridge: operationBridge,
-                initialSelection: selected,
-                maxSelection: options.maxCount,
-                completionLabel: options.confirmText,
-                saveToAlbum: options.saveCapturedToAlbum,
-                onConfirm: confirm)
-            : reviewInitialIndex == null
-                ? bridge.pick(context, selected,
-                    maxAssets: options.maxCount,
-                    completionLabel: options.confirmText,
-                    enableCamera: options.enableCamera,
-                    saveCapturedToAlbum: options.saveCapturedToAlbum,
-                    onConfirm: confirm)
-                : _openReviewRoute(context,
+        final route = cameraSession
+            ? openCameraSession(context,
+                bridge: operationBridge, onConfirm: confirm)
+            : cameraOnly
+                ? captureAndReviewPhotos(context,
                     bridge: operationBridge,
-                    selected: selected,
-                    initialIndex: reviewInitialIndex,
+                    initialSelection: selected,
+                    maxSelection: options.maxCount,
                     completionLabel: options.confirmText,
-                    onConfirm: confirm);
+                    saveToAlbum: options.saveCapturedToAlbum,
+                    onConfirm: confirm)
+                : reviewInitialIndex == null
+                    ? bridge.pick(context, selected,
+                        maxAssets: options.maxCount,
+                        completionLabel: options.confirmText,
+                        enableCamera: options.enableCamera,
+                        saveCapturedToAlbum: options.saveCapturedToAlbum,
+                        onConfirm: confirm)
+                    : _openReviewRoute(context,
+                        bridge: operationBridge,
+                        selected: selected,
+                        initialIndex: reviewInitialIndex,
+                        completionLabel: options.confirmText,
+                        onConfirm: confirm);
         final result = await route;
         if (result == null || (uploadSelection != null && prepared == null)) {
           return const PhotoPickerResult.cancelled();
         }
         if (prepared == null) await confirm(result);
+        if (cameraSession && options.saveCapturedToAlbum) {
+          prepared = await _saveConfirmedCapture(prepared!);
+        }
         // Prune only this visit. Previous results retain their complete snapshots.
         final keep = <String>{
-          for (final item in prepared!.items)
-            ..._draftPaths(item._selected!, item._media!)
+          for (final item in prepared!.items) ...[
+            ..._draftPaths(item._selected!, item._media!),
+            for (final file in item.deliveryFiles) file.path,
+          ]
         };
         try {
           await activeSession.prune(keep);
@@ -529,7 +597,8 @@ Iterable<String> _draftPaths(SelectedAsset asset, MediaAsset media) sync* {
 /// Internal conversion boundary. No platform asset/entity escapes the public API.
 PhotoPickerResult createPhotoPickerResult(
     List<PreparedPhoto> photos, MediaBridge bridge,
-    {Set<EditDraftSession> drafts = const {}}) {
+    {Set<EditDraftSession> drafts = const {},
+    Map<String, PhotoItem> priorOutputs = const {}}) {
   if (photos.isEmpty ||
       (photos.length > 9 && !bridge.options.allowExtendedLimits)) {
     throw const PhotoKitException(
@@ -596,6 +665,8 @@ PhotoPickerResult createPhotoPickerResult(
     }
     return PhotoItem._(
         sourceId: selected.id,
+        outputPolicy: priorOutputs[selected.id]?._outputPolicy ??
+            _policyFor(bridge.options),
         name: _safeName(selected.name),
         sourceFormat: switch (media.format) {
           'still' => PhotoSourceFormat.still,

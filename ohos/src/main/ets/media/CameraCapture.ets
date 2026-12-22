@@ -10,9 +10,10 @@ import photoAccessHelper from '@ohos.file.photoAccessHelper';
 import abilityAccessCtrl, { Permissions } from '@ohos.abilityAccessCtrl';
 import media from '@ohos.multimedia.media';
 import { CaptureRoute, CaptureRequest } from './CaptureRoute';
+import { cameraSessionContent } from '../components/MediaCapture';
 import { videoAudioFlag, videoRotation, writeVideoCover } from './VideoFile';
 import { PhotoSourceSession } from './PhotoSourceSession';
-import { isOwnedDraftSession } from './DraftSession';
+import { isOwnedDraftSession, validateDeliveryPath } from './DraftSession';
 
 type CaptureValue = string | number | boolean;
 
@@ -66,11 +67,12 @@ export class CameraCapture {
   }
 
   async capture(destinationPath: string, saveToAlbum: boolean, mode: string = 'photoOnly',
-    videoPath?: string, limitMs: number = 60000, reviewVideo: boolean = false, confirmText: string = '使用'): Promise<Map<string, CaptureValue> | null> {
+    videoPath?: string, limitMs: number = 60000, reviewVideo: boolean = false, confirmText: string = '使用',
+    cameraSession: boolean = false, minimumMs: number = 0): Promise<Map<string, CaptureValue> | null> {
     if (this.disposed) throw new CameraCaptureError('capture_cancelled', '拍照页面已关闭。');
     if (CameraCapture.active) throw new CameraCaptureError('busy', '相机正在使用中，请稍后重试。');
     CameraCapture.active = true;
-    const sourceVisit = PhotoSourceSession.camera(mode);
+    const sourceVisit = cameraSession ? undefined : PhotoSourceSession.camera(mode);
     let created: boolean = false;
     let delivered: boolean = false;
     let managedVideo: boolean = false;
@@ -82,8 +84,9 @@ export class CameraCapture {
       if (camera.getCameraManager(this.context).getSupportedCameras().length === 0) {
         throw new CameraCaptureError('camera_unavailable', '当前设备没有可用相机。');
       }
-      if (mode && mode !== 'photoOnly') {
-        if ((mode !== 'photoAndVideo' && mode !== 'videoOnly') || !videoPath?.endsWith('.mp4') ||
+      if (cameraSession || (mode && mode !== 'photoOnly')) {
+        if ((mode !== 'photoAndVideo' && mode !== 'videoOnly' && mode !== 'photoOnly') ||
+          !Number.isSafeInteger(minimumMs) || minimumMs < 0 || minimumMs > limitMs || !videoPath?.endsWith('.mp4') ||
           destinationPath.substring(0, destinationPath.lastIndexOf('/')) !== videoPath.substring(0, videoPath.lastIndexOf('/')) ||
           !Number.isSafeInteger(limitMs) || limitMs <= 0) throw new CameraCaptureError('invalid_argument', '录像配置无效。');
         this.validateDestination(videoPath, false);
@@ -94,7 +97,7 @@ export class CameraCapture {
           throw new CameraCaptureError('permission_denied', mode === 'videoOnly' ? '录像需要相机和麦克风权限。' : '拍摄需要相机权限。');
         }
         this.checkAttached();
-        this.request = new CaptureRequest(mode, destinationPath, videoPath, limitMs, reviewVideo, confirmText);
+        this.request = new CaptureRequest(mode, destinationPath, videoPath, limitMs, reviewVideo, confirmText, cameraSession, minimumMs);
         if (sourceVisit) {
           const request = this.request;
           if (!sourceVisit.isCurrent()) return null;
@@ -102,11 +105,11 @@ export class CameraCapture {
         }
         created = true;
         managedVideo = true;
-        const type = await CaptureRoute.open(this.context, this.request);
+        const type = await CaptureRoute.open(this.context, this.request, cameraSession ? wrapBuilder(cameraSessionContent) : undefined);
         this.checkAttached();
         if (!type) return null;
         if (type === 'video') {
-          const answer = await this.videoAnswer(videoPath, destinationPath, limitMs);
+          const answer = await this.videoAnswer(videoPath, destinationPath, limitMs, minimumMs);
           if (reviewVideo) answer.set('videoReviewed', true);
           await this.saveIfRequested(answer, videoPath, saveToAlbum, sourceVisit);
           this.checkAttached();
@@ -186,6 +189,7 @@ export class CameraCapture {
       if (sourceVisit) sourceVisit.onEnd = undefined;
       // Do not delete until the system camera future has settled: it may still
       // be writing. Dart also holds the owning draft session through this future.
+      if (cameraSession && !delivered) CaptureRoute.releaseCover(destinationPath);
       if (created && !delivered) {
         try {
           this.validateDestination(destinationPath, true);
@@ -200,7 +204,7 @@ export class CameraCapture {
     }
   }
 
-  private async videoAnswer(path: string, cover: string, limit: number): Promise<Map<string, CaptureValue>> {
+  private async videoAnswer(path: string, cover: string, limit: number, minimum: number): Promise<Map<string, CaptureValue>> {
     this.validateDestination(path, true);
     const file = await fs.open(path, fs.OpenMode.READ_ONLY | fs.OpenMode.NOFOLLOW);
     try {
@@ -212,7 +216,7 @@ export class CameraCapture {
         const duration = Number(info.duration);
         const width = Number(info.videoWidth);
         const height = Number(info.videoHeight);
-        if (!(duration > 0 && duration <= limit && width > 0 && height > 0)) {
+        if (!(duration > 0 && duration >= minimum && duration <= limit && width > 0 && height > 0)) {
           throw new CameraCaptureError('capture_failed', '录制视频无效或超出时长限制，请重新拍摄。');
         }
         await writeVideoCover(path, cover);
@@ -300,13 +304,19 @@ export class CameraCapture {
     } catch (_) { throw invalid(); }
   }
 
-  private async saveToAlbum(path: string, visit?: PhotoSourceSession): Promise<string> {
+  async saveConfirmed(path: string, video: boolean): Promise<boolean> {
+    validateDeliveryPath(path, [this.context.filesDir, this.context.cacheDir], video, true);
+    await this.saveToAlbum(path, undefined, true);
+    return true;
+  }
+
+  private async saveToAlbum(path: string, visit?: PhotoSourceSession, confirmed: boolean = false): Promise<string> {
     this.checkAttached();
     if (visit && !visit.isCurrent()) throw new CameraCaptureError('capture_cancelled', '拍摄页面已关闭。');
     const helper = photoAccessHelper.getPhotoAccessHelper(this.context);
     try {
       const config: photoAccessHelper.PhotoCreationConfig = {
-        fileNameExtension: path.endsWith('.mp4') ? 'mp4' : 'jpg',
+        fileNameExtension: path.endsWith('.mp4') ? 'mp4' : path.endsWith('.png') ? 'png' : 'jpg',
         photoType: path.endsWith('.mp4') ? photoAccessHelper.PhotoType.VIDEO : photoAccessHelper.PhotoType.IMAGE
       };
       let uri: string = '';
@@ -329,7 +339,11 @@ export class CameraCapture {
       if (!uri.startsWith('file://media/Photo/')) {
         throw new Error('照片已拍摄，未保存到系统相册。');
       }
-      this.validateDestination(path, true);
+      if (confirmed) {
+        validateDeliveryPath(path, [this.context.filesDir, this.context.cacheDir], path.endsWith('.mp4'), true);
+      } else {
+        this.validateDestination(path, true);
+      }
       const source = fs.openSync(path, fs.OpenMode.READ_ONLY | fs.OpenMode.NOFOLLOW);
       try {
         const target = fs.openSync(uri, fs.OpenMode.WRITE_ONLY);

@@ -39,13 +39,14 @@ class _CurrentAlbum extends MediaBridge {
 
 void main() {
   const channel = MethodChannel('live_photo_kit/media');
-  for (final (allowLivePhoto, incomplete) in [
-    (true, false),
-    (true, true),
-    (false, true)
+  for (final (allowLivePhoto, incomplete, compress) in [
+    (true, false, false),
+    (true, true, false),
+    (false, true, false),
+    (true, false, true)
   ]) {
     testWidgets(
-        'current iOS mixed album, allowLivePhoto: $allowLivePhoto, incomplete pair: $incomplete',
+        'current iOS mixed album, allowLivePhoto: $allowLivePhoto, incomplete pair: $incomplete, compress: $compress',
         (tester) async {
       late BuildContext context;
       await tester.pumpWidget(MaterialApp(home: Builder(builder: (value) {
@@ -55,8 +56,20 @@ void main() {
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       final exports = <String, int>{};
+      final compressed = <bool>[];
       messenger.setMockMethodCallHandler(channel, (call) async {
         final args = Map<Object?, Object?>.from(call.arguments as Map);
+        if (call.method == 'prepareLocalMedia') {
+          final video = args['isVideo'] as bool;
+          compressed.add(video);
+          final output = File(args['outputPath'] as String);
+          await output.writeAsBytes(video ? [6] : [5]);
+          return {
+            'width': 10,
+            'height': 12,
+            if (video) ...{'durationMs': 1000, 'hasAudio': true}
+          };
+        }
         final id = args['assetId']! as String;
         if (call.method == 'currentAlbumMediaVersion') {
           // Photos has no modification date for this still. The video was
@@ -117,6 +130,9 @@ void main() {
               bridge: _CurrentAlbum(root),
               options: PhotoPickerOptions(
                   allowLivePhoto: allowLivePhoto,
+                  outputOptions: PhotoOutputOptions(
+                      enableImageCompression: compress,
+                      enableVideoCompression: compress),
                   albumMode: PhotoMediaMode.photoAndVideo,
                   currentIOSAlbumMedia: true));
           if (incomplete && allowLivePhoto) {
@@ -132,15 +148,23 @@ void main() {
           ]);
           expect(result.items[1].deliveryFiles.map((f) => f.role),
               [PhotoFileRole.image, if (allowLivePhoto) PhotoFileRole.video]);
+          expect(compressed, compress ? [false, true] : isEmpty);
+          if (compress) {
+            expect(result.items.first.previewFile.path,
+                result.items.first.deliveryFiles.single.path);
+            expect(result.items.last.videoInfo?.durationMs, 1000);
+            expect(result.items[1].deliveryFiles.every((f) => f.isOriginal),
+                isTrue);
+          }
           final upload =
               result.items.expand((item) => item.deliveryFiles).toList();
           expect(
               await Future.wait(upload.map((f) => File(f.path).readAsBytes())),
               [
-                [2],
+                [compress ? 5 : 2],
                 [1],
                 if (allowLivePhoto) [1],
-                [2]
+                [compress ? 6 : 2]
               ]);
           await result.dispose();
           expect(upload.any((f) => File(f.path).existsSync()), isFalse);

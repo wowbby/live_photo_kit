@@ -31,12 +31,22 @@ export async function wallAlbumPermission(context: common.UIAbilityContext, requ
   }
 }
 
+type AlbumAssetInfo = Map<string, string | boolean | number>;
+
+// Existing photo-wall calls omit albumMode and must keep their image-only
+// result schema, selection scope, and permission behavior.
+function checkMode(mode: string): void {
+  if (mode !== 'photoOnly' && mode !== 'videoOnly' && mode !== 'photoAndVideo') throw new Error('相册类型无效。');
+}
+
 class WallAlbumCursor {
+  mode: string;
   id: string;
   library: photo.PhotoAccessHelper;
   rows: photo.FetchResult<photo.PhotoAsset>;
 
-  constructor(id: string, library: photo.PhotoAccessHelper, rows: photo.FetchResult<photo.PhotoAsset>) {
+  constructor(id: string, mode: string, library: photo.PhotoAccessHelper, rows: photo.FetchResult<photo.PhotoAsset>) {
+    this.mode = mode;
     this.id = id;
     this.library = library;
     this.rows = rows;
@@ -56,7 +66,8 @@ export class PhotoWallLibrary {
     return photo.getPhotoAccessHelper(this.context);
   }
 
-  async albums(): Promise<Map<string, string>[]> {
+  async albums(mode: string = 'photoOnly'): Promise<Map<string, string>[]> {
+    checkMode(mode);
     const library = await this.open();
     const rows: Map<string, string>[] = [];
     const types: Map<string, photo.AlbumType> = new Map<string, photo.AlbumType>();
@@ -69,7 +80,9 @@ export class PhotoWallLibrary {
         try {
           if (albums.getCount() === 0) continue;
           for (const album of await albums.getAllObjects()) {
-            if (album.count === 0 || album.imageCount === 0 || types.has(album.albumUri)) continue;
+            if (album.count === 0 || types.has(album.albumUri) ||
+              (mode === 'photoOnly' && album.imageCount === 0) ||
+              (mode === 'videoOnly' && album.videoCount === 0)) continue;
             types.set(album.albumUri, type);
             rows.push(new Map<string, string>([['id', album.albumUri], ['name', album.albumName]]));
           }
@@ -80,9 +93,9 @@ export class PhotoWallLibrary {
     } finally { await library.release(); }
   }
 
-  page(albumId: string, offset: number, limit: number): Promise<Map<string, string | boolean>[]> {
+  page(albumId: string, offset: number, limit: number, mode: string = 'photoOnly'): Promise<AlbumAssetInfo[]> {
     // Queue tab switches and scroll reads so a result is never closed while it is in use.
-    const read = this.pages.then(() => this.readPage(albumId, offset, limit));
+    const read = this.pages.then(() => this.readPage(albumId, offset, limit, mode));
     this.pages = read.then((): void => {}, (): void => {});
     return read;
   }
@@ -101,15 +114,21 @@ export class PhotoWallLibrary {
     finally { await cursor.library.release(); }
   }
 
-  private async openCursor(albumId: string): Promise<WallAlbumCursor> {
+  private async openCursor(albumId: string, mode: string): Promise<WallAlbumCursor> {
     const library = await this.open();
     try {
       const where = new dataSharePredicates.DataSharePredicates();
-      where.equalTo(photo.PhotoKeys.PHOTO_TYPE, photo.PhotoType.IMAGE)
-        .orderByDesc(photo.PhotoKeys.DATE_ADDED).orderByDesc(photo.PhotoKeys.DATE_TAKEN)
+      if (mode === 'photoAndVideo') {
+        where.in(photo.PhotoKeys.PHOTO_TYPE, [photo.PhotoType.IMAGE, photo.PhotoType.VIDEO]);
+      } else {
+        where.equalTo(photo.PhotoKeys.PHOTO_TYPE, mode === 'videoOnly' ? photo.PhotoType.VIDEO : photo.PhotoType.IMAGE);
+      }
+      where.orderByDesc(photo.PhotoKeys.DATE_ADDED).orderByDesc(photo.PhotoKeys.DATE_TAKEN)
         .orderByDesc(photo.PhotoKeys.DISPLAY_NAME);
-      const options: photo.FetchOptions = { predicates: where, fetchColumns: [photo.PhotoKeys.PHOTO_SUBTYPE] };
-      if (albumId.length === 0) return new WallAlbumCursor(albumId, library, await library.getAssets(options));
+      const columns: string[] = [photo.PhotoKeys.PHOTO_SUBTYPE];
+      if (mode !== 'photoOnly') columns.push(photo.PhotoKeys.DURATION);
+      const options: photo.FetchOptions = { predicates: where, fetchColumns: columns };
+      if (albumId.length === 0) return new WallAlbumCursor(albumId, mode, library, await library.getAssets(options));
       const type = this.albumTypes.get(albumId);
       if (type === undefined) throw new Error('相册已失效，请重新打开相册列表。');
       const match = new dataSharePredicates.DataSharePredicates();
@@ -118,7 +137,7 @@ export class PhotoWallLibrary {
       try {
         if (albums.getCount() === 0) throw new Error('相册已移除。');
         const album = await albums.getFirstObject();
-        return new WallAlbumCursor(albumId, library, await album.getAssets(options));
+        return new WallAlbumCursor(albumId, mode, library, await album.getAssets(options));
       } finally { albums.close(); }
     } catch (error) {
       await library.release();
@@ -126,13 +145,14 @@ export class PhotoWallLibrary {
     }
   }
 
-  private async readPage(albumId: string, offset: number, limit: number): Promise<Map<string, string | boolean>[]> {
+  private async readPage(albumId: string, offset: number, limit: number, mode: string): Promise<AlbumAssetInfo[]> {
+    checkMode(mode);
     if (typeof albumId !== 'string' || !Number.isInteger(offset) || offset < 0 ||
       !Number.isInteger(limit) || limit < 1 || limit > 256) throw new Error('相册分页参数无效。');
     try {
-      if (!this.cursor || offset === 0 || this.cursor.id !== albumId) {
+      if (!this.cursor || offset === 0 || this.cursor.id !== albumId || this.cursor.mode !== mode) {
         await this.closeCursor();
-        this.cursor = await this.openCursor(albumId);
+        this.cursor = await this.openCursor(albumId, mode);
       } else if (!await wallAlbumPermission(this.context, false)) {
         throw new WallAlbumAccessError();
       }
@@ -145,9 +165,17 @@ export class PhotoWallLibrary {
       } else {
         for (let i = 0; i < count; i++) assets.push(await rows.getObjectByPosition(offset + i));
       }
-      const page = assets.map((asset: photo.PhotoAsset): Map<string, string | boolean> =>
-        new Map<string, string | boolean>([['id', asset.uri],
-          ['moving', asset.get(photo.PhotoKeys.PHOTO_SUBTYPE) === photo.PhotoSubtype.MOVING_PHOTO]]));
+      const page = assets.map((asset: photo.PhotoAsset): AlbumAssetInfo => {
+        const video = asset.photoType === photo.PhotoType.VIDEO;
+        const row = new Map<string, string | boolean | number>([['id', asset.uri],
+          ['moving', !video && asset.get(photo.PhotoKeys.PHOTO_SUBTYPE) === photo.PhotoSubtype.MOVING_PHOTO]]);
+        if (mode !== 'photoOnly') row.set('video', video);
+        if (video) {
+          const duration = Number(asset.get(photo.PhotoKeys.DURATION));
+          if (Number.isSafeInteger(duration) && duration > 0) row.set('durationMs', duration);
+        }
+        return row;
+      });
       if (count < limit) await this.closeCursor();
       return page;
     } catch (error) {
@@ -156,7 +184,8 @@ export class PhotoWallLibrary {
     }
   }
 
-  private async imageAsset(library: photo.PhotoAccessHelper, id: string): Promise<photo.PhotoAsset | null> {
+  private async readableAsset(library: photo.PhotoAccessHelper, id: string, mode: string): Promise<photo.PhotoAsset | null> {
+    checkMode(mode);
     if (typeof id !== 'string' || !id.startsWith('file://media/Photo/')) throw new Error('无效的相册图片。');
     const where = new dataSharePredicates.DataSharePredicates();
     where.equalTo(photo.PhotoKeys.URI, id);
@@ -164,21 +193,23 @@ export class PhotoWallLibrary {
     try {
       if (rows.getCount() === 0) return null;
       const asset = await rows.getFirstObject();
-      return asset.photoType === photo.PhotoType.IMAGE ? asset : null;
+      if (asset.photoType === photo.PhotoType.IMAGE && mode !== 'videoOnly') return asset;
+      if (asset.photoType === photo.PhotoType.VIDEO && mode !== 'photoOnly') return asset;
+      return null;
     } finally { rows.close(); }
   }
 
-  async isReadable(id: string): Promise<boolean> {
+  async isReadable(id: string, mode: string = 'photoOnly'): Promise<boolean> {
     const library = await this.open();
-    try { return await this.imageAsset(library, id) !== null; }
+    try { return await this.readableAsset(library, id, mode) !== null; }
     finally { await library.release(); }
   }
 
-  async thumbnail(id: string, size: number): Promise<Uint8Array> {
+  async thumbnail(id: string, size: number, mode: string = 'photoOnly'): Promise<Uint8Array> {
     if (!Number.isInteger(size) || size < 1 || size > 512) throw new Error('缩略图尺寸无效。');
     const library = await this.open();
     try {
-      const asset = await this.imageAsset(library, id);
+      const asset = await this.readableAsset(library, id, mode);
       if (asset === null) throw new Error('图片已移除。');
       const pixels = await asset.getThumbnail({ width: size, height: size });
       try {

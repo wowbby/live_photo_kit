@@ -4,7 +4,7 @@ import UIKit
 enum CaptureMode: String { case photoOnly, videoOnly, photoAndVideo }
 
 /// The same live camera session can produce a JPEG or an audio/video movie.
-final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDelegate, AVCaptureFileOutputRecordingDelegate {
+final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDelegate, AVCaptureFileOutputRecordingDelegate, UIGestureRecognizerDelegate {
     let controls = CaptureCameraControls(frame: .zero)
     var onImage: ((UIImage) -> Void)?
     var onMovie: ((URL) -> Void)?
@@ -14,6 +14,8 @@ final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDeleg
     private let reviewLabel: String?
     private let minimumDurationMs: Int64
     private let captureHD: Bool
+    private let cameraSession: Bool
+    private var pinchBaseline: CGFloat = 1 // session queue
     private let durationMs: Int64
     private let session = AVCaptureSession()
     private let queue = DispatchQueue(label: "live_photo_kit.capture.session", qos: .userInitiated)
@@ -35,7 +37,9 @@ final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDeleg
     private var review: RecordedTakeView?
     private var pendingTake: URL?
 
-    init(mode: CaptureMode, durationMs: Int64, minimumDurationMs: Int64 = 0, captureHD: Bool = false, reviewLabel: String? = nil) {
+    init(mode: CaptureMode, durationMs: Int64, minimumDurationMs: Int64 = 0, captureHD: Bool = false,
+         reviewLabel: String? = nil, cameraSession: Bool = false) {
+        self.cameraSession = cameraSession
         self.minimumDurationMs = minimumDurationMs
         self.captureHD = captureHD
         self.reviewLabel = reviewLabel
@@ -52,7 +56,14 @@ final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDeleg
         preview.videoGravity = .resizeAspectFill
         view.layer.addSublayer(preview)
         controls.frame = view.bounds
-        controls.configureVideo(mode: mode)
+        controls.configureVideo(mode: mode, cameraSession: cameraSession)
+        if cameraSession {
+            let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handlePinch(_:)))
+            // A wide pinch may begin over the cancel button. Consume those
+            // touches once zoom starts so lifting the fingers cannot dismiss.
+            pinch.delegate = self
+            view.addGestureRecognizer(pinch)
+        }
         controls.shutterButton.isEnabled = false
         controls.flipButton.isEnabled = false
         controls.flashButton.isEnabled = false
@@ -84,7 +95,8 @@ final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDeleg
         do {
             session.beginConfiguration()
             do {
-                let preset: AVCaptureSession.Preset = captureHD ? .hd1280x720 : .medium
+                let useHD = captureHD || (cameraSession && session.canSetSessionPreset(.hd1280x720))
+                let preset: AVCaptureSession.Preset = mode == .photoOnly ? .photo : (useHD ? .hd1280x720 : .medium)
                 guard session.canSetSessionPreset(preset) else { throw StandaloneVideo.failure("当前相机不支持所选录像画质。") }
                 session.sessionPreset = preset
                 guard let device = Self.device(.back) ?? Self.device(.front) else {
@@ -95,19 +107,21 @@ final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDeleg
                 session.addInput(input)
                 if mode == .videoOnly { try attachAudioInput() }
                 camera = input
-                guard session.canAddOutput(movies) else { throw StandaloneVideo.failure("当前相机无法录像。") }
-                session.addOutput(movies)
-                if mode == .photoAndVideo {
+                if mode != .photoOnly {
+                    guard session.canAddOutput(movies) else { throw StandaloneVideo.failure("当前相机无法录像。") }
+                    session.addOutput(movies)
+                    movies.maxRecordedDuration = CMTime(value: durationMs, timescale: 1000)
+                }
+                if mode != .videoOnly {
                     guard session.canAddOutput(photos) else { throw StandaloneVideo.failure("当前相机无法同时启用录像和拍照。") }
                     session.addOutput(photos)
                 }
-                movies.maxRecordedDuration = CMTime(value: durationMs, timescale: 1000)
             } catch {
                 session.commitConfiguration()
                 throw error
             }
             session.commitConfiguration()
-            if mode == .photoAndVideo, let device = camera?.device { configurePhotoResolution(for: device) }
+            if mode != .videoOnly, let device = camera?.device { configurePhotoResolution(for: device) }
             session.startRunning()
             refreshCapabilities()
         } catch { fail(error.localizedDescription) }
@@ -149,17 +163,47 @@ final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDeleg
         let minimum = device.minAvailableVideoZoomFactor
         let maximum = device.maxAvailableVideoZoomFactor
         let zoom = device.videoZoomFactor
+        let isFront = device.position == .front
         DispatchQueue.main.async {
             guard !self.recording, self.review == nil else { return }
             self.controls.shutterButton.isEnabled = true
             self.controls.flipButton.isEnabled = true
             self.controls.flashButton.isEnabled = true
             self.controls.updateCapabilities(canSwitch: canSwitch, hasFlash: hasFlash, flashMode: self.flash ? .on : .off)
+            if self.cameraSession { self.controls.flipButton.accessibilityValue = isFront ? "前置" : "后置" }
             self.updateZoomControls(minimum: minimum, maximum: maximum, current: zoom)
         }
     }
 
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        // Exclude the held shutter so recording can continue while zooming.
+        touch.view !== controls.shutterButton
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        review == nil && controls.shutterButton.isEnabled &&
+            controls.viewfinderFrame.contains(gestureRecognizer.location(in: view))
+    }
+
+    @objc func handlePinch(_ gesture: UIPinchGestureRecognizer) {
+        guard review == nil, controls.shutterButton.isEnabled,
+              controls.viewfinderFrame.contains(gesture.location(in: view)),
+              gesture.state == .began || gesture.state == .changed else { return }
+        let begin = gesture.state == .began
+        let scale = gesture.scale
+        guard scale.isFinite && scale > 0 else { return }
+        queue.async {
+            guard !self.closed, let device = self.camera?.device else { return }
+            if begin { self.pinchBaseline = device.videoZoomFactor }
+            guard (try? device.lockForConfiguration()) != nil else { return }
+            defer { device.unlockForConfiguration() }
+            device.videoZoomFactor = max(device.minAvailableVideoZoomFactor,
+                min(self.pinchBaseline * scale, device.maxAvailableVideoZoomFactor))
+        }
+    }
+
     func updateZoomControls(minimum: CGFloat, maximum: CGFloat, current: CGFloat) {
+        guard !cameraSession else { return }
         let stops: [CGFloat] = [1, 2, 3].filter { $0 >= minimum && $0 <= maximum }
         zoomButtons.arrangedSubviews.forEach { $0.removeFromSuperview() }
         zoomButtons.isHidden = stops.count < 2
@@ -221,7 +265,13 @@ final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDeleg
             if self.session.canAddInput(next) { self.session.addInput(next); self.camera = next }
             else if self.session.canAddInput(old) { self.session.addInput(old) }
             self.session.commitConfiguration()
-            if self.mode == .photoAndVideo, let active = self.camera?.device { self.configurePhotoResolution(for: active) }
+            if let active = self.camera?.device {
+                if self.mode != .videoOnly { self.configurePhotoResolution(for: active) }
+                if self.cameraSession, (try? active.lockForConfiguration()) != nil {
+                    active.videoZoomFactor = max(active.minAvailableVideoZoomFactor, min(1, active.maxAvailableVideoZoomFactor))
+                    active.unlockForConfiguration()
+                }
+            }
         }
     }
 
@@ -247,13 +297,21 @@ final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDeleg
         }
     }
 
+    private func prepareConnection(_ connection: AVCaptureConnection?, orientation: AVCaptureVideoOrientation) {
+        connection?.videoOrientation = orientation
+        if cameraSession, let connection, connection.isVideoMirroringSupported {
+            connection.automaticallyAdjustsVideoMirroring = false
+            connection.isVideoMirrored = camera?.device.position == .front
+        }
+    }
+
     private func takePhoto() {
         zoomButtons.isHidden = true
         let orientation = self.orientation
         let flash = self.flash
         queue.async {
             guard !self.closed else { return }
-            self.photos.connection(with: .video)?.videoOrientation = orientation
+            self.prepareConnection(self.photos.connection(with: .video), orientation: orientation)
             let settings = AVCapturePhotoSettings(format: [AVVideoCodecKey: AVVideoCodecType.jpeg])
             if #available(iOS 16.0, *) { settings.maxPhotoDimensions = self.photos.maxPhotoDimensions }
             else { settings.isHighResolutionPhotoEnabled = self.photos.isHighResolutionCaptureEnabled }
@@ -324,7 +382,7 @@ final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDeleg
             let url = FileManager.default.temporaryDirectory.appendingPathComponent("live-photo-record-\(UUID()).mov")
             self.tempMovie = url
             self.stopRequested = false
-            self.movies.connection(with: .video)?.videoOrientation = orientation
+            self.prepareConnection(self.movies.connection(with: .video), orientation: orientation)
             self.movies.startRecording(to: url, recordingDelegate: self)
         }
     }
@@ -339,7 +397,16 @@ final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDeleg
     }
 
     func fileOutput(_ output: AVCaptureFileOutput, didStartRecordingTo fileURL: URL, from connections: [AVCaptureConnection]) {
-        queue.async { if self.stopRequested || self.closed, self.movies.isRecording { self.movies.stopRecording() } }
+        queue.async {
+            if self.stopRequested || self.closed {
+                if self.movies.isRecording { self.movies.stopRecording() }
+            } else if self.cameraSession {
+                DispatchQueue.main.async {
+                    guard self.onMovie != nil else { return }
+                    self.controls.recordingClockStarted(limit: Double(self.durationMs) / 1000)
+                }
+            }
+        }
     }
 
     func fileOutput(_ output: AVCaptureFileOutput, didFinishRecordingTo url: URL, from connections: [AVCaptureConnection], error: Error?) {
@@ -347,20 +414,20 @@ final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDeleg
             self.tempMovie = nil
             let nsError = error as NSError?
             let usable = nsError == nil || nsError?.userInfo[AVErrorRecordingSuccessfullyFinishedKey] as? Bool == true
-            if self.closed || !usable {
+            let noFrames = self.cameraSession && self.stopRequested && nsError?.domain == AVFoundationErrorDomain
+                && nsError?.code == AVError.noDataCaptured.rawValue
+            if self.closed || (!usable && !noFrames) {
                 try? FileManager.default.removeItem(at: url)
                 if !self.closed { self.fail(error?.localizedDescription ?? "录像失败。") }
                 return
             }
-            if self.minimumDurationMs > 0 &&
-                !StandaloneVideo.meetsMinimum(AVURLAsset(url: url).duration, minimumMs: self.minimumDurationMs) {
+            if noFrames || (self.minimumDurationMs > 0 &&
+                !StandaloneVideo.meetsMinimum(AVURLAsset(url: url).duration, minimumMs: self.minimumDurationMs)) {
                 try? FileManager.default.removeItem(at: url)
                 DispatchQueue.main.async {
                     self.recording = false
                     self.controls.resetAfterRetake()
-                    let seconds = Double(self.minimumDurationMs) / 1000
-                    let label = String(format: "%g", seconds)
-                    self.controls.showRecordingNotice("录像至少需要\(label)秒，请重新录制。")
+                    self.controls.showShortRecordingNotice(minimumMs: self.minimumDurationMs)
                 }
                 self.refreshCapabilities()
                 return
@@ -391,7 +458,7 @@ final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDeleg
     }
 
     private func showReview(_ url: URL, poster: CGImage?, confirmText: String) {
-        let panel = RecordedTakeView(url: url, poster: poster, confirmText: confirmText)
+        let panel = RecordedTakeView(url: url, poster: poster, confirmText: confirmText, cameraSession: cameraSession)
         pendingTake = url
         review = panel
         controls.isHidden = true
@@ -401,7 +468,7 @@ final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDeleg
         view.addSubview(panel)
         view.setNeedsLayout()
         view.layoutIfNeeded()
-        queue.async {
+        queue.async { [weak panel] in
             if self.session.isRunning { self.session.stopRunning() }
             DispatchQueue.main.async { [weak panel] in
                 if self.review === panel { panel?.resume() }
@@ -452,6 +519,7 @@ final class VideoCaptureController: UIViewController, AVCapturePhotoCaptureDeleg
     private func fail(_ message: String) { DispatchQueue.main.async { self.onFailure?(message) } }
 
     func close() {
+        controls.stopHintUpdates()
         NotificationCenter.default.removeObserver(self)
         removeReview()
         if let url = pendingTake {
@@ -481,6 +549,7 @@ private final class RecordedTakeView: UIView {
     var retake: (() -> Void)?
     var confirm: (() -> Void)?
     private let url: URL
+    private let cameraSession: Bool
     private let posterLayer = CALayer()
     private let movieLayer = AVPlayerLayer()
     private let back = UIButton(type: .system)
@@ -491,8 +560,9 @@ private final class RecordedTakeView: UIView {
     private var loopStatus: NSKeyValueObservation?
     private var delivering = false
 
-    init(url: URL, poster: CGImage?, confirmText: String) {
+    init(url: URL, poster: CGImage?, confirmText: String, cameraSession: Bool) {
         self.url = url
+        self.cameraSession = cameraSession
         super.init(frame: .zero)
         posterLayer.contents = poster
         posterLayer.contentsGravity = .resizeAspectFill
@@ -502,6 +572,10 @@ private final class RecordedTakeView: UIView {
         movieLayer.videoGravity = .resizeAspectFill
         layer.addSublayer(movieLayer)
         MediaControlStyle.icon(back, "chevron.backward", "返回拍摄")
+        if cameraSession {
+            back.setImage(CameraSessionIcon.back, for: .normal)
+            back.backgroundColor = MediaControlStyle.cameraNavigation
+        }
         back.accessibilityIdentifier = "recording-retake"
         back.addAction(UIAction { [weak self] _ in self?.retake?() }, for: .touchUpInside)
         use.setTitle(confirmText, for: .normal)
@@ -550,7 +624,8 @@ private final class RecordedTakeView: UIView {
         let safe = safeAreaInsets
         back.frame = CGRect(x: safe.left + 12, y: safe.top + 8, width: 48, height: 48)
         let right = bounds.width - safe.right - 24
-        let width = min(max(76, use.intrinsicContentSize.width + 32), max(0, right - safe.left - 24))
+        let width = min(max(cameraSession ? 88 : 76, use.intrinsicContentSize.width + (cameraSession ? 40 : 32)),
+                        max(0, right - safe.left - 24))
         let height = max(48, use.intrinsicContentSize.height + 8)
         use.frame = CGRect(x: right - width, y: buttonY - height / 2, width: width, height: height)
         retry.bounds.size = CGSize(width: min(bounds.width, retry.intrinsicContentSize.width + 32),

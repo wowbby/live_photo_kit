@@ -212,3 +212,31 @@ test('host recordings reuse a held write grant or acquire access just for the se
     s.sessions.end('host');
   }
 });
+
+test('save confirmed media accepts only final JPEG, PNG or MP4 in owned sessions',async t=>{
+  const s=setup(t);
+  const folder=path.join(path.dirname(s.destination),'photo_edit_one');
+  fs.mkdirSync(folder);
+  const file=path.join(folder,'edited.png');
+  fs.writeFileSync(file,Buffer.from([137,80,78,71,13,10,26,10]));
+  const outside=path.join(s.context.filesDir,'outside.jpg');
+  fs.writeFileSync(outside,s.jpg);
+  const link=path.join(folder,'link.jpg');
+  fs.symlinkSync(outside,link);
+  await assert.rejects(s.capture.saveConfirmed(outside,false));
+  await assert.rejects(s.capture.saveConfirmed(file,true));
+  await assert.rejects(s.capture.saveConfirmed(link,false));
+  assert.equal(s.state.saves,0);
+  const originalDialog=s.state.dialog;
+  s.state.dialog=async(paths,configs)=>{
+    assert.deepEqual(Array.from(paths),['file://local'+file]);
+    assert.equal(configs[0].fileNameExtension,'png');
+    return await originalDialog();
+  };
+  assert.equal(await s.capture.saveConfirmed(file,false),true);
+  assert.deepEqual(fs.readFileSync(s.album),fs.readFileSync(file));
+  assert.equal(s.state.saves,1);
+  s.state.dialog=async()=>[];
+  await assert.rejects(s.capture.saveConfirmed(file,false));
+  assert.equal(s.state.saves,2);
+});

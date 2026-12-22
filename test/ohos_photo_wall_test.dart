@@ -10,7 +10,7 @@ import 'package:live_photo_kit/src/ui/photo_wall_grid_marks.dart';
 
 class _Bridge extends MediaBridge {
   @override
-  final options = const PhotoPickerOptions(
+  PhotoPickerOptions get options => const PhotoPickerOptions(
       photoWallAlbum: true,
       embeddedInHostRoute: true,
       albumMode: PhotoMediaMode.photoOnly,
@@ -19,7 +19,76 @@ class _Bridge extends MediaBridge {
   void preloadSelection(Iterable<String> ids) {}
 }
 
+class _LocalGrid extends _Bridge {
+  @override
+  PhotoPickerOptions get options => const PhotoPickerOptions(
+      usePhotoWallGrid: true, albumMode: PhotoMediaMode.photoAndVideo);
+}
+
 void main() {
+  testWidgets(
+      'local mixed grid uses an existing grant, right-hand checks and a local action',
+      (tester) async {
+    const channel = MethodChannel('live_photo_kit/media');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final requests = <bool>[];
+    final modes = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'wallAlbumPermission') {
+        requests.add(call.arguments['request'] as bool);
+        return true;
+      }
+      if (call.method == 'wallAlbumClose') return null;
+      if (call.method == 'inspect') {
+        return {'assetId': call.arguments['assetId'], 'format': 'video'};
+      }
+      modes.add(call.arguments['albumMode'] as String);
+      switch (call.method) {
+        case 'wallAlbumPage':
+          return [
+            {'id': 'still', 'moving': true},
+            {'id': 'video', 'video': true, 'durationMs': 3200},
+          ];
+        case 'wallAlbumThumbnail':
+          return base64Decode(
+              'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+        case 'wallAlbumAuthorize':
+          return true;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await tester.pumpWidget(MaterialApp(
+        home: OhosPhotoPickerScreen(
+            bridge: _LocalGrid(),
+            initialSelection: const [],
+            maxAssets: 3,
+            completionLabel: '使用')));
+    await tester.pumpAndSettle();
+    expect(requests, [false]);
+    final layout = tester.widget<GridView>(find.byType(GridView)).gridDelegate
+        as SliverGridDelegateWithFixedCrossAxisCount;
+    expect(layout.crossAxisCount, 3);
+    expect(layout.crossAxisSpacing, 12);
+    expect(find.byType(PhotoWallLiveMark), findsOneWidget);
+    expect(find.text('00:03'), findsOneWidget);
+    expect(find.text('上传'), findsNothing);
+    final check = find.byKey(const ValueKey('album-select-video'));
+    final tile = tester.getRect(find.byKey(const ValueKey('video')));
+    expect(tester.getRect(check).bottomRight, tile.bottomRight);
+    final icon =
+        find.descendant(of: check, matching: find.byType(PhotoWallCheckIcon));
+    expect(tester.getRect(icon).bottomRight,
+        tile.bottomRight - const Offset(6, 6));
+    expect(tester.getRect(find.text('00:03')).right,
+        lessThan(tester.getRect(check).left));
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    expect(tester.widget<PhotoWallSelectionMark>(check).selected, isTrue);
+    expect(find.textContaining('使用'), findsOneWidget);
+    expect(modes, everyElement('photoAndVideo'));
+  });
+
   testWidgets(
       'granted gallery shows three columns and commits only selected URIs in tap order',
       (tester) async {

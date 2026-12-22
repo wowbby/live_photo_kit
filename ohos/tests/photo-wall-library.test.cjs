@@ -14,6 +14,7 @@ function library() {
   class Predicates {
     constructor() { this.matches = {}; this.sort = []; }
     equalTo(k,v) { this.matches[k] = v; return this; }
+    in(k,v) { this.matches[k] = v; return this; }
     orderByDesc(k) { this.sort.push(k); return this; }
     limit(n,o) { this.n=n; this.o=o; return this; }
   }
@@ -27,17 +28,19 @@ function library() {
   const moving = { uri: 'file://media/Photo/7/photo.jpg', photoType: 1, get: () => 3,
     getThumbnail: async size => { state.pixelSize = size; return {release: async () => state.pixelReleases++}; } };
   const still = { ...moving, uri: 'file://media/Photo/8/photo.jpg', get: () => 0 };
-  const video = { ...moving, uri: 'file://media/Photo/9/video.mp4', photoType: 2 };
+  const video = { ...moving, uri: 'file://media/Photo/9/video.mp4', photoType: 2, get:key=>key==='duration'?3254:0 };
   const photos = [moving, still, video];
-  const getAssets = async ({predicates:p}) => {
+  const getAssets = async ({predicates:p,fetchColumns}) => {
+    state.columns = fetchColumns;
     state.query = p;
-    let list = p.matches.uri ? photos.filter(x => x.uri === p.matches.uri) : photos.filter(x => x.photoType === p.matches.type);
+    let list = p.matches.uri ? photos.filter(x => x.uri === p.matches.uri) : photos.filter(x => Array.isArray(p.matches.type)
+      ? p.matches.type.includes(x.photoType) : x.photoType === p.matches.type);
     if (p.n !== undefined) list = list.slice(p.o, p.o+p.n);
     return fetch(list);
   };
-  const album = {albumUri:'file://media/PhotoAlbum/42', albumName:'相册', count:3, imageCount:2, getAssets};
-  const photo = { PhotoKeys: {URI:'uri', PHOTO_TYPE:'type', PHOTO_SUBTYPE:'subtype', DATE_ADDED:'added', DATE_TAKEN:'taken', DISPLAY_NAME:'name'},
-    PhotoType: {IMAGE:1}, AlbumType: {USER:0,SYSTEM:1,SOURCE:2}, AlbumSubtype: {FAVORITE:1,ANY:-1}, AlbumKeys:{URI:'uri'},
+  const album = {albumUri:'file://media/PhotoAlbum/42', albumName:'相册', count:3, imageCount:2, videoCount:1, getAssets};
+  const photo = { PhotoKeys: {URI:'uri', DURATION:'duration', PHOTO_TYPE:'type', PHOTO_SUBTYPE:'subtype', DATE_ADDED:'added', DATE_TAKEN:'taken', DISPLAY_NAME:'name'},
+    PhotoType: {IMAGE:1, VIDEO:2}, AlbumType: {USER:0,SYSTEM:1,SOURCE:2}, AlbumSubtype: {FAVORITE:1,ANY:-1}, AlbumKeys:{URI:'uri'},
     PhotoSubtype:{MOVING_PHOTO:3}, getPhotoAccessHelper: () => { state.reads++; return {
       getAssets, getAlbums: async (type,_,opts) => fetch(type===0 && (!opts || opts.predicates.matches.uri===album.albumUri) ? [album] : []),
       release: async () => state.releases++ }; } };
@@ -112,4 +115,49 @@ test('one result set keeps adjacent pages stable when a newer photo arrives betw
   assert.equal(state.reads,1);
   await bridge.close();
   assert.equal(state.opened,state.closed); assert.equal(state.reads,state.releases);
+});
+
+test('mixed and video pages include duration and never reuse an image-only cursor', async () => {
+  const {state,bridge,album,moving,still,video}=library();
+  await assert.rejects(bridge.page('',0,1,'photoAndVideo'),{code:201});
+  assert.equal(state.prompts,0);
+  state.granted=true;
+  const legacy=await bridge.page('',0,2);
+  assert.deepEqual([...legacy[0].keys()],['id','moving']);
+  assert.deepEqual([...state.columns],['subtype']);
+  const more=await bridge.page('',2,3,'photoAndVideo');
+  assert.equal(more[0].get('id'),video.uri);
+  assert.equal(more[0].get('durationMs'),3254);
+  assert.deepEqual([...state.columns],['subtype','duration']);
+  await bridge.albums('photoAndVideo');
+  const mixed=await bridge.page(album.albumUri,0,8,'photoAndVideo');
+  assert.deepEqual(Array.from(mixed,r=>[r.get('id'),r.get('moving'),r.get('video')]),
+    [[moving.uri,true,false],[still.uri,false,false],[video.uri,false,true]]);
+  const videos=await bridge.page('',0,2,'videoOnly');
+  assert.equal(videos.length,1);
+  assert.equal(videos[0].get('id'),video.uri);
+  assert.equal(state.opened,state.closed);
+  assert.equal(state.releases,state.reads);
+});
+
+test('album type and authorization narrow thumbnail and selection access, without prompting',async () => {
+  const {state,bridge,album,still,video}=library();
+  state.granted=true;
+  album.imageCount=0;
+  assert.equal((await bridge.albums()).length,0);
+  assert.equal((await bridge.albums('videoOnly')).length,1);
+  album.videoCount=0;
+  assert.equal((await bridge.albums('videoOnly')).length,0);
+  assert.equal((await bridge.albums('photoAndVideo')).length,1);
+  assert.equal(await bridge.isReadable(video.uri),false);
+  assert.equal(await bridge.isReadable(video.uri,'photoAndVideo'),true);
+  assert.equal(await bridge.isReadable(still.uri,'videoOnly'),false);
+  await assert.rejects(bridge.thumbnail(video.uri,192));
+  assert.equal((await bridge.thumbnail(video.uri,192,'videoOnly')).length,4);
+  await assert.rejects(bridge.isReadable(video.uri,'unexpected'));
+  await assert.rejects(bridge.page('',0,1,'unexpected'));
+  state.granted=false;
+  await assert.rejects(bridge.thumbnail(video.uri,192,'photoAndVideo'),{code:201});
+  assert.equal(state.prompts,0);
+  assert.equal(state.releases,state.reads);
 });

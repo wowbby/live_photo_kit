@@ -42,6 +42,81 @@ Use `PhotoPicker.captureAndReview` to open the camera directly, and `PhotoMediaM
 
 On iOS, `PhotoPicker.pickVideoAssetId` selects a single Photos identifier for callers that export media themselves. Its `validate` callback can reject a candidate using Photos metadata before selection. Cancellation returns null. To retain a platform-specific picker and its existing file or URI grants, pass its presentation callback to `PhotoPicker.withPlatformPicker`. The component coordinates it with other picker visits and the provider owns its result.
 
+## Local camera and gallery
+
+`PhotoPicker.openCamera` opts into the local camera. A tap takes a photo in
+photo or mixed mode. Hold to record in mixed or video mode, then release for
+playback. Pinch the viewfinder to zoom. Videos offer retake and confirmation.
+Photos open a confirmation screen with optional editing.
+
+```dart
+const editor = PhotoEditorOptions(
+  tools: [
+    PhotoEditorTool.crop, PhotoEditorTool.rotate, PhotoEditorTool.mirror,
+    PhotoEditorTool.undo, PhotoEditorTool.redo,
+  ],
+  cropRatios: [PhotoCropRatio.portrait, PhotoCropRatio.landscape],
+  defaultCropRatio: PhotoCropRatio.portrait,
+);
+const output = PhotoOutputOptions(
+  enableImageCompression: true, maxImageBytes: 2 * 1024 * 1024,
+  enableVideoCompression: true, maxVideoBytes: 20 * 1024 * 1024,
+);
+
+final result = await PhotoPicker.openCamera(context,
+  captureMode: PhotoMediaMode.photoAndVideo,
+  allowEditing: true, editorOptions: editor,
+  saveToAlbum: true, outputOptions: output,
+  minRecordingDuration: const Duration(seconds: 1),
+  maxRecordingDuration: const Duration(seconds: 15),
+);
+try {
+  if (result.isCancelled) return;
+  final file = result.items.single.deliveryFiles.single;
+  // Read file.path here. Check captureInfo for the optional album write.
+} finally {
+  await result.dispose();
+}
+```
+
+The defaults are photos only, zero minimum and 60 seconds maximum for
+recording, editing off, saving off, both compression switches off and no size
+limit. The example above explicitly enables these features. Configure the
+initial crop mode, locked aspect ratio, icons, colors and labels through
+`PhotoEditorOptions`. History controls appear in the header. Image tools
+appear in the lower toolbar in the supplied order.
+
+A retake or cancellation discards the draft. Only the final, validated file
+is offered to the system album after confirmation. A failed album write keeps
+the local result available and reports `captureInfo.saveError`. A review
+retains output limits and does not repeat the album write.
+
+Use the same output policy with local album selection.
+
+```dart
+final selection = await PhotoPicker.open(context,
+  options: const PhotoPickerOptions(
+    albumMode: PhotoMediaMode.photoAndVideo, usePhotoWallGrid: true,
+    confirmText: '使用', allowEditing: true, editorOptions: editor,
+    outputOptions: output,
+  ),
+);
+// Consume selection.items, then await selection.dispose().
+```
+
+- `usePhotoWallGrid` reuses three columns, a motion badge at the top left,
+  a video duration at the bottom left and a check at the bottom right. It
+  keeps the regular confirmation action. With limited library access,
+  HarmonyOS controls the column count and selection indicator.
+- Existing `PhotoPickerOptions.maxVideoBytes` and `maxVideoDuration` filter
+  album sources. Use `outputOptions` to limit final file sizes after processing.
+  `maxRecordingBytes` overrides the video limit for new recordings.
+- Oversize files block confirmation even after processing. The original is
+  retained if compression would increase size and no resizing was requested.
+  Intact Live Photos keep both resources and bypass standalone-file policies.
+- All operations here are local. Existing capture, photo-wall, H5 and ESS
+  callers retain their original defaults.
+
 ## H5 temporary ESS preview uploads
 
 Register `baseChooseMediaAndUploadToEss` in the host WebView and forward the

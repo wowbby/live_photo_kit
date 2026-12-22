@@ -45,7 +45,7 @@ function createPicker(t, maximum, initialUris, requestGrant, requestId, editable
     if (id.endsWith('AlbumPickerComponent')) return {AlbumPickerOptions:class {}};
     if (id.endsWith('multimedia.media')) return {default:{createAVMetadataExtractor: async () => ({fetchMetadata:async()=>({duration:'1250', videoWidth:'100', videoHeight:'100'}),release:async()=>{}})}};
     if (id.endsWith('deviceInfo')) return {default:{sdkApiVersion}};
-    if (id.endsWith('photoAccessHelper')) return {default:{PhotoViewMIMETypes:{IMAGE_TYPE:1}, FilterOperator:{LESS_THAN_OR_EQUAL_TO:0},
+    if (id.endsWith('photoAccessHelper')) return {default:{PhotoViewMIMETypes:{IMAGE_TYPE:1,VIDEO_TYPE:2,IMAGE_VIDEO_TYPE:3,MOVING_PHOTO_IMAGE_TYPE:4}, FilterOperator:{LESS_THAN_OR_EQUAL_TO:0},
       PhotoSubtype:{MOVING_PHOTO:3}, GridLevel:{SPACIOUS:0,STANDARD:1}, MovingPhotoBadgeStateType:{MOVING_PHOTO_ENABLED:1, MOVING_PHOTO_DISABLED:2},
       getPhotoAccessHelper: () => ({requestPhotoUrisReadPermission: requestGrant, release: async () => {}})}};
     if (id.endsWith('file.fs')) return {default:{OpenMode:{READ_ONLY:0}, open:async()=>({fd:1}), stat:async()=>({size:120}), close:async()=>{}, lstatSync:fs.lstatSync,readTextSync:p=>fs.readFileSync(p,'utf8')}};
@@ -328,4 +328,29 @@ test('confirmation re-reads the file, clears the expired grant and allows immedi
   const accepted=invoke(view,'checkVideoForCompletion',{uri});
   await resolve(3,4000);
   assert.equal(await accepted,null);assert.equal(accepts(uri),true);
+});
+
+test('the new album fallback uses an aqua checkbox for mixed and video selection without changing legacy styles', t => {
+  for (const [mode,mime] of [['photoOnly',1],['videoOnly',2],['photoAndVideo',3]]) {
+    const settings=[['albumMode',mode],['usePhotoWallGrid',true],['photoWallAccent','#FF23CBD3'],['gridInset',15]];
+    const {view}=createPicker(t,9,[],undefined,undefined,false,'image',settings,26);
+    assert.equal(view.options.MIMEType,mime);
+    assert.equal(view.options.checkBoxColor,'#FF23CBD3');
+    assert.equal(view.options.checkboxTextColor,'#FFFFFFFF');
+    assert.equal(view.options.gridMargin.left,15);
+    assert.equal(view.options.gridMargin.right,15);
+    assert.equal(view.options.gridPinchMode.defaultGridLevel,0);
+    assert.equal(view.options.uiComponentColorMode,2);
+    assert.equal(view.options.backgroundColor,'#FF111516');
+  }
+});
+
+test('local grid margins respect the SDK, provided inset and legacy routes', t => {
+  const options = (settings, sdk) =>
+    createPicker(t,9,[],undefined,undefined,false,'image',settings,sdk).view.options;
+  const local = [['usePhotoWallGrid',true],['gridInset',18],['photoWallAccent','#FF26D0D4']];
+  assert.equal(options(local,13).gridMargin,undefined);
+  assert.equal(options(local,14).gridMargin.left,18);
+  assert.equal(options([['gridInset',18]],26).gridMargin,undefined);
+  assert.equal(options([['usePhotoWallGrid',true]],26).gridMargin,undefined);
 });

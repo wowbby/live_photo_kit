@@ -185,7 +185,20 @@ class MediaBridge {
   }
 
   Future<SelectedAsset?> capturePhoto(
-      {bool saveToAlbum = false, String? videoConfirmText}) {
+          {bool saveToAlbum = false, String? videoConfirmText}) =>
+      _capture(saveToAlbum: saveToAlbum, videoConfirmText: videoConfirmText);
+
+  Future<SelectedAsset?> captureInSession({required bool retake}) => _capture(
+      saveToAlbum: false,
+      videoConfirmText: options.confirmText,
+      cameraSession: true,
+      retake: retake);
+
+  Future<SelectedAsset?> _capture(
+      {required bool saveToAlbum,
+      String? videoConfirmText,
+      bool cameraSession = false,
+      bool retake = false}) {
     if (_capturePending != null) {
       throw PlatformException(code: 'busy', message: '相机已打开。');
     }
@@ -203,6 +216,7 @@ class MediaBridge {
       try {
         final result =
             await _channel.invokeMapMethod<Object?, Object?>('capturePhoto', {
+          if (cameraSession) ...{'cameraSession': true, 'retake': retake},
           'destinationPath': cover.path,
           'videoDestinationPath': movie.path,
           'captureMode': options.captureMode.name,
@@ -229,6 +243,9 @@ class MediaBridge {
             (isVideo &&
                 (duration is! int ||
                     duration <= 0 ||
+                    (cameraSession &&
+                        duration <
+                            options.minRecordingDuration.inMilliseconds) ||
                     duration > options.maxRecordingDuration.inMilliseconds)) ||
             (result['width'] as num? ?? 0) <= 0 ||
             (result['height'] as num? ?? 0) <= 0) {

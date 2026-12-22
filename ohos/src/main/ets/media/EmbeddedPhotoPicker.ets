@@ -181,8 +181,18 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
     this.options.preselectedUris = uris.slice();
     this.options.isRepeatSelectSupported = false;
     this.options.isPhotoTakingSupported = false;
-    this.options.checkBoxColor = wallAlbum ? parameters.get('photoWallAccent') as string : MEDIA_ACCENT;
-    if (wallAlbum) this.options.gridMargin = { left: 12, right: 12 };
+    const customGrid = parameters.get('usePhotoWallGrid') === true;
+    this.options.checkBoxColor = wallAlbum || customGrid ? parameters.get('photoWallAccent') as string : MEDIA_ACCENT;
+    if (wallAlbum) {
+      this.options.gridMargin = { left: 12, right: 12 };
+    } else if (customGrid && deviceInfo.sdkApiVersion >= 14) {
+      // The embedded selector owns the item count and multi-select numbers.
+      // Reuse the Flutter grid inset without requiring full library access.
+      const inset = parameters.get('gridInset');
+      if (typeof inset === 'number' && Number.isFinite(inset) && inset >= 0) {
+        this.options.gridMargin = { left: inset, right: inset };
+      }
+    }
     this.options.checkboxTextColor = '#FFFFFFFF';
     this.options.photoBrowserBackgroundColorMode = PickerColorMode.DARK;
     // Older pickers choose their own foreground; keep their matching background.
@@ -214,8 +224,8 @@ class EmbeddedPhotoPickerView extends PlatformView implements MethodCallHandler 
       }
     }
     if (deviceInfo.sdkApiVersion >= 23) {
-      if (wallAlbum || typeof requestId === 'string') {
-        // On the HOP-AL00 photo wall the spacious grid has four columns.
+      if (wallAlbum || customGrid || typeof requestId === 'string') {
+        // The system controls the column count. Request its widest available layout.
         this.options.gridPinchMode = { defaultGridLevel: photoAccessHelper.GridLevel.SPACIOUS };
       }
       this.options.globalMovingPhotoState = parameters.get('allowLivePhoto') === false

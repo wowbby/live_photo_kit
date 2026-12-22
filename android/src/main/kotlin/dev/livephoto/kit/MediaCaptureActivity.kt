@@ -13,6 +13,7 @@ import android.graphics.Typeface
 import android.hardware.Camera
 import android.media.CamcorderProfile
 import android.media.MediaPlayer
+import android.media.MediaMetadataRetriever
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.Bundle
@@ -21,17 +22,23 @@ import android.os.Looper
 import android.os.SystemClock
 import android.view.Gravity
 import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.View
 import android.view.ViewConfiguration
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import java.io.File
 import kotlin.math.abs
+import kotlin.math.max
 import kotlin.math.min
 
 /** A private, foreground-only capture session. It writes only to coordinator-owned staging files. */
@@ -39,15 +46,27 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
     companion object {
         // Accessed on the main thread. A revoked Flutter owner also closes its visible camera.
         private val visits = mutableMapOf<String, java.lang.ref.WeakReference<MediaCaptureActivity>?>()
-        internal fun beginVisit(id: String) { visits[id] = null }
-        internal fun closeVisit(id: String) { visits.remove(id)?.get()?.let { if (!it.isFinishing) it.finish() } }
+        private val photoStagers = mutableMapOf<String, (ByteArray, Int, () -> Unit) -> Unit>()
+        internal fun beginVisit(id: String, stage: ((ByteArray, Int, () -> Unit) -> Unit)?) {
+            visits[id] = null
+            if (stage != null) photoStagers[id] = stage
+        }
+        internal fun closeVisit(id: String) {
+            photoStagers.remove(id)
+            visits.remove(id)?.get()?.let { if (!it.isFinishing) it.finish() }
+        }
     }
 
     private val main = Handler(Looper.getMainLooper())
     private val mode by lazy { intent.getStringExtra("mode") ?: "photoOnly" }
     private val limit by lazy { intent.getLongExtra("limit", 60_000L) }
+    private val cameraSession by lazy { intent.getBooleanExtra("cameraSession", false) }
+    private val holdToRecord get() = mode == "photoAndVideo" || (cameraSession && mode == "videoOnly")
+    private val minimum by lazy { intent.getLongExtra("minimum", 0L) }
     private lateinit var previewArea: FrameLayout
     private lateinit var surface: SurfaceView
+    private var sourceWidth = 0
+    private var sourceHeight = 0
     private lateinit var back: ImageButton
     private lateinit var confirm: TextView
     private var reviewing = false
@@ -83,6 +102,19 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
         if (pressed && !isFinishing) { holdTriggered = true; startRecording() }
     }
     private val finishAtLimit = Runnable { if (recorder != null) stopRecording(true) }
+    private val recordingClock = object : Runnable {
+        override fun run() {
+            if (recorder == null || isFinishing) return
+            val elapsed = SystemClock.elapsedRealtime() - recordingStart
+            hint.text = CameraSessionPolicy.recordingHint(elapsed, limit)
+            main.postDelayed(this, 1000L - elapsed % 1000L)
+        }
+    }
+    private var notice: String? = null
+    private val dismissNotice = Runnable {
+        notice = null
+        updateControls()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -94,7 +126,7 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.BLACK)
-            fitsSystemWindows = true
+            fitsSystemWindows = !cameraSession
         }
         previewArea = FrameLayout(this)
         surface = SurfaceView(this)
@@ -128,6 +160,7 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
             ellipsize = android.text.TextUtils.TruncateAt.END
             maxWidth = resources.displayMetrics.widthPixels - dp(48)
             setPadding(dp(20), dp(6), dp(20), dp(6))
+            if (cameraSession) minimumWidth = dp(88)
             minimumHeight = dp(48)
             background = MediaControls.actionBackground(context, MediaControls.accent, 12)
         }
@@ -135,12 +168,46 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
             marginEnd = dp(24)
         })
         root.addView(controls, LinearLayout.LayoutParams(-1, dp(120)))
+        if (cameraSession) {
+            // Use the same 9:16 preview, safe areas and minimum 112dp footer as Flutter.
+            window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            WindowCompat.setDecorFitsSystemWindows(window, false)
+            window.statusBarColor = Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= 28) {
+                window.attributes = window.attributes.apply {
+                    layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                }
+            }
+            fun resizeControls(w: Int, h: Int) {
+                val height = max(dp(112) + controls.paddingBottom, h - w * 16 / 9)
+                if (controls.layoutParams.height != height) {
+                    controls.layoutParams = LinearLayout.LayoutParams(-1, height)
+                }
+            }
+            ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
+                val area = insets.getInsets(WindowInsetsCompat.Type.systemBars() or
+                    WindowInsetsCompat.Type.displayCutout())
+                controls.setPadding(area.left, 0, area.right, area.bottom)
+                back.layoutParams = (back.layoutParams as FrameLayout.LayoutParams).apply {
+                    topMargin = area.top + dp(8)
+                    marginStart = dp(12) + if (root.layoutDirection == View.LAYOUT_DIRECTION_RTL) area.right else area.left
+                }
+                resizeControls(root.width, root.height)
+                insets
+            }
+            root.addOnLayoutChangeListener { _, l, t, r, b, _, _, _, _ -> resizeControls(r - l, b - t) }
+            previewArea.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> fitSurface() }
+            flash.background = MediaControls.actionBackground(this, Color.TRANSPARENT, 24)
+            flip.background = MediaControls.actionBackground(this, Color.TRANSPARENT, 24)
+            back.background = MediaControls.actionBackground(this, 0x66000000, 24)
+        }
         hint = TextView(this).apply {
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             textSize = 14f
             setPadding(dp(12), dp(5), dp(12), dp(5))
-            background = MediaControls.background(context, MediaControls.surface, 18)
+            if (cameraSession) includeFontPadding = false
+            background = MediaControls.background(context, if (cameraSession) 0xB3101415.toInt() else MediaControls.surface, 18)
         }
         previewArea.addView(hint, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
             bottomMargin = dp(64)
@@ -149,6 +216,11 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
         showReviewControls()
         updateControls()
         requestAccess()
+    }
+
+    override fun finish() {
+        super.finish()
+        if (cameraSession) overridePendingTransition(0, 0)
     }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density + .5f).toInt()
@@ -206,6 +278,7 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
         active = false
         pressed = false
         main.removeCallbacks(longPress)
+        clearNotice()
         if (!isFinishing && (recorder != null || photoPending)) finish()
         releasePlayback()
         releaseHardware()
@@ -235,11 +308,17 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
                     CamcorderProfile.QUALITY_QVGA, CamcorderProfile.QUALITY_LOW))
                     .firstOrNull { CamcorderProfile.hasProfile(cameraId, it) }?.let { CamcorderProfile.get(cameraId, it) }
             val params = device.parameters
-            val ratio = profile?.let { it.videoFrameWidth.toDouble() / it.videoFrameHeight } ?: 4.0 / 3.0
+            val ratio = profile?.let { it.videoFrameWidth.toDouble() / it.videoFrameHeight }
+                ?: if (cameraSession) 16.0 / 9.0 else 4.0 / 3.0
             val size = params.supportedPreviewSizes.minByOrNull {
                 abs(it.width.toDouble() / it.height - ratio) * 10 + abs(it.width - 1280) / 5000.0
             } ?: error("相机没有支持的预览尺寸")
             params.setPreviewSize(size.width, size.height)
+            if (cameraSession && mode != "videoOnly") {
+                params.supportedPictureSizes
+                    ?.filter { abs(it.width.toDouble() / it.height - ratio) < 0.02 && it.width <= 4096 }
+                    ?.maxByOrNull { it.width }?.let { params.setPictureSize(it.width, it.height) }
+            }
             if (params.supportedFocusModes?.contains(Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO) == true)
                 params.focusMode = Camera.Parameters.FOCUS_MODE_CONTINUOUS_VIDEO
             device.parameters = params
@@ -252,10 +331,9 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
             previewArea.post {
                 if (device !== camera) return@post
                 val rotated = orientation % 180 != 0
-                val width = if (rotated) size.height else size.width
-                val height = if (rotated) size.width else size.height
-                val scale = min(previewArea.width.toFloat() / width, previewArea.height.toFloat() / height)
-                surface.layoutParams = FrameLayout.LayoutParams((width * scale).toInt(), (height * scale).toInt(), Gravity.CENTER)
+                sourceWidth = if (rotated) size.height else size.width
+                sourceHeight = if (rotated) size.width else size.height
+                fitSurface()
             }
             device.setPreviewDisplay(surface.holder)
             device.startPreview()
@@ -268,6 +346,19 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
             configureZoom(params)
             updateControls()
         } catch (e: Exception) { fail("无法打开相机：${e.localizedMessage}") }
+    }
+
+    private fun fitSurface() {
+        val width = previewArea.width
+        val height = previewArea.height
+        if (sourceWidth <= 0 || sourceHeight <= 0 || width <= 0 || height <= 0) return
+        val scale = CameraSessionPolicy.previewScale(width, height, sourceWidth, sourceHeight,
+            cameraSession, reviewing)
+        val w = (sourceWidth * scale).toInt()
+        val h = (sourceHeight * scale).toInt()
+        if (w != surface.layoutParams.width || h != surface.layoutParams.height) {
+            surface.layoutParams = FrameLayout.LayoutParams(w, h, Gravity.CENTER)
+        }
     }
 
     private fun cameraInfo() = Camera.CameraInfo().also { Camera.getCameraInfo(cameraId, it) }
@@ -300,6 +391,11 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
     }
     private fun configureZoom(params: Camera.Parameters) {
         zoom.removeAllViews()
+        if (cameraSession) {
+            previewArea.setOnTouchListener(null)
+            if (params.isZoomSupported) enablePinch(params)
+            return
+        }
         if (!params.isZoomSupported) return
         val ratios = params.zoomRatios ?: return
         for (index in CameraZoomStops.indices(ratios)) {
@@ -314,6 +410,36 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
             zoom.addView(button, LinearLayout.LayoutParams(-2, -1))
         }
         selectZoom(params.zoom)
+    }
+
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private fun enablePinch(params: Camera.Parameters) {
+        val ratios = params.zoomRatios ?: return
+        if (ratios.size < 2 || ratios.any { it <= 0 } || params.zoom !in ratios.indices) return
+        val position = CameraSessionPolicy(ratios, params.zoom)
+        var applied = params.zoom
+        val pinch = ScaleGestureDetector(this, object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+            override fun onScale(detector: ScaleGestureDetector): Boolean {
+                // Camera1 is unlocked for MediaRecorder. Change parameters only when it is ours.
+                if (photoPending || recorder != null || reviewing || isFinishing) return true
+                val device = camera ?: return true
+                val target = position.scale(detector.scaleFactor)
+                if (target != applied) {
+                    runCatching {
+                        val current = device.parameters
+                        current.zoom = target
+                        device.parameters = current
+                        applied = target
+                    }
+                }
+                return true
+            }
+        })
+        pinch.isQuickScaleEnabled = false
+        previewArea.setOnTouchListener { _, event ->
+            pinch.onTouchEvent(event)
+            true
+        }
     }
 
     private fun selectZoom(index: Int) {
@@ -338,6 +464,7 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
     private fun takePhoto() {
         val device = camera ?: return
         if (photoPending || recorder != null || isFinishing) return
+        clearNotice()
         photoPending = true
         updateControls()
         try {
@@ -348,9 +475,19 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
                 if (!active || isFinishing) return@takePicture
                 try {
                     check(bytes != null && bytes.isNotEmpty()) { "相机未返回照片" }
-                    File(requireNotNull(intent.getStringExtra("photo"))).writeBytes(bytes)
-                    setResult(RESULT_OK)
-                    finish()
+                    if (cameraSession) {
+                        val stage = requireNotNull(photoStagers[intent.getStringExtra("visit")])
+                        stage(bytes, previewArea.height) {
+                            if (active && !isFinishing) {
+                                setResult(RESULT_OK)
+                                finish()
+                            }
+                        }
+                    } else {
+                        File(requireNotNull(intent.getStringExtra("photo"))).writeBytes(bytes)
+                        setResult(RESULT_OK)
+                        finish()
+                    }
                 } catch (e: Exception) { fail("无法保存照片：${e.localizedMessage}") }
             }
         } catch (e: Exception) { fail("无法拍照：${e.localizedMessage}") }
@@ -359,6 +496,7 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
     private fun startRecording() {
         val device = camera ?: return
         if (photoPending || recorder != null || isFinishing) return
+        clearNotice()
         if (!has(Manifest.permission.RECORD_AUDIO)) {
             if (Build.VERSION.SDK_INT >= 23) {
                 permissionPending = true
@@ -401,6 +539,7 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
             // Stop before the last encoded audio/video frame can cross the caller's limit.
             main.postDelayed(finishAtLimit, limit - min(100L, limit / 10))
             updateControls()
+            if (cameraSession) recordingClock.run()
         } catch (e: Exception) { fail("无法开始录像：${e.localizedMessage}") }
     }
 
@@ -408,9 +547,16 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
         val media = recorder ?: return
         recorder = null
         main.removeCallbacks(finishAtLimit)
+        main.removeCallbacks(recordingClock)
         val success = runCatching { media.stop() }.isSuccess
         media.release()
-        if (keep && success) {
+        if (keep && cameraSession && (!success || (minimum > 0L && !meetsMinimum()))) {
+            pressed = false
+            releaseHardware()
+            stagedMovie.delete()
+            openIfReady()
+            message(CameraSessionPolicy.shortRecordingHint(minimum))
+        } else if (keep && success) {
             if (intent.getBooleanExtra("reviewVideo", false)) {
                 reviewing = true
                 pressed = false
@@ -425,6 +571,17 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
         }
         updateControls()
     }
+    // Base the minimum on encoded duration, not the long-press interval.
+    private fun meetsMinimum(): Boolean {
+        val reader = MediaMetadataRetriever()
+        return try {
+            reader.setDataSource(stagedMovie.path)
+            (reader.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0) >= minimum
+        } catch (_: Exception) {
+            false
+        } finally { reader.release() }
+    }
+
     private fun deliverVideo() {
         if (isFinishing) return
         releasePlayback()
@@ -485,13 +642,9 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
             }
             player.setOnPreparedListener { current ->
                 if (current === playback) {
-                    val w = current.videoWidth
-                    val h = current.videoHeight
-                    if (w > 0 && h > 0) {
-                        val scale = min(previewArea.width.toFloat() / w, previewArea.height.toFloat() / h)
-                        if (scale > 0) surface.layoutParams =
-                            FrameLayout.LayoutParams((w * scale).toInt(), (h * scale).toInt(), Gravity.CENTER)
-                    }
+                    sourceWidth = current.videoWidth
+                    sourceHeight = current.videoHeight
+                    fitSurface()
                     runCatching { current.start() }.onFailure { reviewFailed() }
                 }
             }
@@ -516,8 +669,10 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
 
     private fun releaseHardware() {
         zoom.visibility = View.GONE
+        if (cameraSession) previewArea.setOnTouchListener(null)
         zoom.removeAllViews()
         main.removeCallbacks(finishAtLimit)
+        main.removeCallbacks(recordingClock)
         recorder?.let { media ->
             recorder = null
             runCatching { media.stop() }
@@ -533,17 +688,25 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
     private fun updateControls() {
         if (reviewing) return
         val recording = recorder != null
-        hint.text = when {
-            recording && mode == "photoAndVideo" -> "松开结束"
+        val guidance = when {
+            recording && holdToRecord -> "松开结束"
             recording -> "点击结束录像"
-            mode == "photoOnly" -> "点击拍照"
+            mode == "photoOnly" -> if (cameraSession) "轻触拍照" else "点击拍照"
+            mode == "videoOnly" && holdToRecord -> "长按录像"
             mode == "videoOnly" -> "点击录像"
+            cameraSession -> "轻触拍照，长按录像"
             else -> "点击拍照，长按录像"
         }
-        shutter.contentDescription = hint.text
+        if (!(recording && cameraSession)) hint.text = notice ?: guidance
+        shutter.contentDescription = guidance
         shutter.invalidate()
         flash.isEnabled = !recording
         flip.isEnabled = !recording
+        if (cameraSession && recording) {
+            // openIfReady restores each action from the active lens capabilities.
+            flash.visibility = View.INVISIBLE
+            flip.visibility = View.INVISIBLE
+        }
         val showZoom = camera != null && !recording && !photoPending && zoom.childCount > 1
         zoom.visibility = if (showZoom) View.VISIBLE else View.GONE
         val hintLayout = hint.layoutParams as FrameLayout.LayoutParams
@@ -555,7 +718,23 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
         flip.alpha = if (recording) .45f else 1f
         flash.alpha = flip.alpha
     }
-    private fun message(text: String) = Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+
+    private fun clearNotice() {
+        main.removeCallbacks(dismissNotice)
+        notice = null
+    }
+
+    private fun message(text: String) {
+        if (!cameraSession) {
+            Toast.makeText(this, text, Toast.LENGTH_SHORT).show()
+            return
+        }
+        clearNotice()
+        notice = text
+        hint.text = text
+        hint.announceForAccessibility(text)
+        main.postDelayed(dismissNotice, 2500L)
+    }
     private fun fail(text: String, code: String = "capture_failed") {
         if (isFinishing) return
         setResult(RESULT_CANCELED, Intent().putExtra("error", text).putExtra("code", code))
@@ -566,15 +745,20 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
         init {
             isClickable = true; isFocusable = true
-            if (mode == "photoAndVideo") {
+            if (holdToRecord) {
                 setOnLongClickListener { holdTriggered = true; startRecording(); true }
             }
         }
         override fun onTouchEvent(event: MotionEvent): Boolean {
             when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
+                    if (notice != null) {
+                        clearNotice()
+                        updateControls()
+                    }
                     pressed = true; holdTriggered = false
-                    if (mode == "photoAndVideo") main.postDelayed(longPress, ViewConfiguration.getLongPressTimeout().toLong())
+                    if (holdToRecord) main.postDelayed(longPress,
+                        if (cameraSession) 350L else ViewConfiguration.getLongPressTimeout().toLong())
                 }
                 MotionEvent.ACTION_UP -> {
                     main.removeCallbacks(longPress)
@@ -586,7 +770,7 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
                 }
                 MotionEvent.ACTION_CANCEL -> {
                     main.removeCallbacks(longPress); pressed = false
-                    if (mode == "photoAndVideo" && recorder != null) { stopRecording(false); releaseHardware(); openIfReady() }
+                    if (holdToRecord && recorder != null) { stopRecording(false); releaseHardware(); openIfReady() }
                 }
             }
             return true
@@ -596,16 +780,21 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
         override fun performClick(): Boolean {
             super.performClick()
             if (recorder != null) stopRecording(true)
+            else if (mode == "videoOnly" && holdToRecord) message("长按录像，松开结束")
             else if (mode == "videoOnly") startRecording() else takePhoto()
             return true
         }
         override fun onDraw(canvas: Canvas) {
             val middle = width / 2f
-            val radius = middle - dp(5)
             val recording = recorder != null
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = dp(if (recording) 5 else 2).toFloat()
-            paint.color = if (recording) Color.DKGRAY else Color.WHITE
+            val radius = middle - if (cameraSession) paint.strokeWidth / 2f else dp(5).toFloat()
+            paint.color = when {
+                !recording -> Color.WHITE
+                cameraSession -> 0xFF45504E.toInt()
+                else -> Color.DKGRAY
+            }
             canvas.drawCircle(middle, middle, radius, paint)
             if (recording) {
                 paint.color = MediaControls.accent
@@ -615,7 +804,13 @@ class MediaCaptureActivity : Activity(), SurfaceHolder.Callback {
                 postInvalidateDelayed(32)
             }
             paint.style = Paint.Style.FILL; paint.color = Color.WHITE
-            canvas.drawCircle(middle, middle, if (recording) radius * .37f else radius * .83f, paint)
+            val core = when {
+                recording && cameraSession -> dp(14).toFloat()
+                recording -> radius * .37f
+                cameraSession -> dp(32).toFloat()
+                else -> radius * .83f
+            }
+            canvas.drawCircle(middle, middle, core, paint)
         }
     }
 }

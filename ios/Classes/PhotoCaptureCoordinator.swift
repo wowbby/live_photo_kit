@@ -19,6 +19,8 @@ final class PhotoCaptureCoordinator: NSObject, UIImagePickerControllerDelegate,
         var reviewLabel: String?
         var minimumDurationMs: Int64 = 0
         var captureHD = false
+        var cameraSession = false
+        var retake = false
         var videoCamera: VideoCaptureController?
         var movieOutput: CapturePhotoFile?
         var recordingReceipt: (cover: CapturePhotoFile.Receipt, movie: CapturePhotoFile.Receipt)?
@@ -34,6 +36,7 @@ final class PhotoCaptureCoordinator: NSObject, UIImagePickerControllerDelegate,
     private let presenter: () -> UIViewController?
     private let worker = DispatchQueue(label: "live_photo_kit.camera", qos: .userInitiated)
     private var session: Session?
+    private var handoff: (path: String, cover: UIView)?
     private var disposed = false
     private(set) var lastRecording: (cover: CapturePhotoFile.Receipt, movie: CapturePhotoFile.Receipt)?
     var isCapturing: Bool { session != nil }
@@ -71,11 +74,15 @@ final class PhotoCaptureCoordinator: NSObject, UIImagePickerControllerDelegate,
                 result(error("unsupported", "宿主未配置 NSMicrophoneUsageDescription。")); return
             }
         }
-        let current = Session(mode: mode, durationMs: durationMs, moviePath: moviePath, saveToAlbum: saveToAlbum, result: result)
+        let cameraSession = arguments["cameraSession"] as? Bool == true
+        let current = Session(mode: mode, durationMs: durationMs, moviePath: moviePath,
+                              saveToAlbum: saveToAlbum && !cameraSession, result: result)
+        current.cameraSession = cameraSession
+        current.retake = cameraSession && arguments["retake"] as? Bool == true
         let minimum = (arguments["minRecordingDurationMs"] as? NSNumber)?.int64Value ?? 0
         guard minimum >= 0, minimum < durationMs else { result(error("invalid_arguments", "最短录像时长无效。")); return }
         current.minimumDurationMs = minimum
-        current.captureHD = arguments["capturePreset"] as? String == "hd1280x720"
+        current.captureHD = !cameraSession && arguments["capturePreset"] as? String == "hd1280x720"
         if arguments["reviewVideo"] as? Bool == true {
             current.reviewLabel = arguments["confirmText"] as? String ?? "完成"
         }
@@ -99,7 +106,34 @@ final class PhotoCaptureCoordinator: NSObject, UIImagePickerControllerDelegate,
         }
     }
 
+    func releaseCameraCover(path: String) {
+        guard let handoff, handoff.path == path else { return }
+        self.handoff = nil
+        handoff.cover.removeFromSuperview()
+    }
+
+    // The native controller must dismiss before delivering the result to Flutter.
+    // Keep the still in the same viewfinder until Dart renders its first frame.
+    private func retainCover(_ current: Session) {
+        guard let camera = current.videoCamera, let path = current.output?.path,
+              let window = camera.view.window, let image = camera.controls.detachedCover() else { return }
+        handoff?.cover.removeFromSuperview()
+        let screen = UIView(frame: window.bounds)
+        screen.backgroundColor = .black
+        screen.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        image.frame = camera.controls.convert(camera.controls.viewfinderFrame, to: window)
+        screen.addSubview(image)
+        window.addSubview(screen)
+        handoff = (path, screen)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { [weak self, weak screen] in
+            guard self?.handoff?.cover === screen else { return }
+            self?.releaseCameraCover(path: path)
+        }
+    }
+
     func dispose() {
+        handoff?.cover.removeFromSuperview()
+        handoff = nil
         disposed = true
         lastRecording = nil
         if let current = session {
@@ -144,9 +178,9 @@ final class PhotoCaptureCoordinator: NSObject, UIImagePickerControllerDelegate,
               host.presentedViewController == nil, !host.isBeingDismissed else {
             finish(current, value: error("busy", "当前页面暂时无法打开相机。")); return
         }
-        if current.mode != .photoOnly {
+        if current.mode != .photoOnly || current.cameraSession {
             let controller = VideoCaptureController(mode: current.mode, durationMs: current.durationMs, minimumDurationMs: current.minimumDurationMs,
-                                                   captureHD: current.captureHD, reviewLabel: current.reviewLabel)
+                                                   captureHD: current.captureHD, reviewLabel: current.reviewLabel, cameraSession: current.cameraSession)
             current.videoCamera = controller
             current.phase = .camera
             controller.onCancel = { [weak self, weak current] in
@@ -168,7 +202,7 @@ final class PhotoCaptureCoordinator: NSObject, UIImagePickerControllerDelegate,
                 }
                 self.processMovie(url, current: current)
             }
-            host.present(controller, animated: true)
+            host.present(controller, animated: !current.retake)
             return
         }
         let picker = CaptureCameraController()
@@ -325,6 +359,7 @@ final class PhotoCaptureCoordinator: NSObject, UIImagePickerControllerDelegate,
 
     private func deliver(_ current: Session, data: Data?, value: [String: Any]) {
         current.picker?.onDismissed = nil
+        if current.cameraSession && data != nil { retainCover(current) }
         current.videoCamera?.close()
         let camera: UIViewController? = current.videoCamera ?? (current.picker as UIViewController?)
         let complete = {

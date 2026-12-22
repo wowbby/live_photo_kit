@@ -32,6 +32,11 @@ xcrun swiftc ios/Classes/EssMediaNormalizer.swift ios/NativeTests/EssMediaNormal
   -o artifacts/ios-native-tests/ess-media-normalizer-tests
 artifacts/ios-native-tests/ess-media-normalizer-tests
 
+xcrun swiftc ios/Classes/LocalMediaProcessor.swift ios/Classes/LocalPairImport.swift \
+  ios/Classes/CapturePhotoFile.swift ios/Classes/StandaloneVideo.swift ios/NativeTests/LocalMediaTests.swift \
+  -o artifacts/ios-native-tests/local-media-tests
+artifacts/ios-native-tests/local-media-tests
+
 # UIKit checks run when the caller supplies a booted iOS simulator.
 if [ -n "${IOS_SIMULATOR_UDID:-}" ]; then
   sdk=$(xcrun --sdk iphonesimulator --show-sdk-path)

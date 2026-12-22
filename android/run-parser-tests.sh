@@ -21,6 +21,8 @@ javac -encoding UTF-8 -d "$classes" \
   android/src/main/java/dev/livephoto/kit/CaptureDestination.java \
   android/src/main/java/dev/livephoto/kit/CaptureRequestState.java \
   android/src/main/java/dev/livephoto/kit/CameraZoomStops.java \
+  android/src/main/java/dev/livephoto/kit/CameraSessionPolicy.java \
+  android/src/test/java/dev/livephoto/kit/CameraSessionPolicyTest.java \
   android/src/test/java/dev/livephoto/kit/CameraZoomStopsTest.java \
   android/src/test/java/dev/livephoto/kit/CaptureRequestStateTest.java \
   android/src/test/java/dev/livephoto/kit/CaptureDestinationTest.java \
@@ -47,6 +49,7 @@ java -cp "$classes" dev.livephoto.kit.LocalPairSourceTest
 java -cp "$classes" dev.livephoto.kit.AlbumDraftDirectoryTest
 java -cp "$classes" dev.livephoto.kit.CaptureDestinationTest
 java -cp "$classes" dev.livephoto.kit.CameraZoomStopsTest
+java -cp "$classes" dev.livephoto.kit.CameraSessionPolicyTest
 java -cp "$classes" dev.livephoto.kit.CaptureRequestStateTest
 
 java -cp "$classes" dev.livephoto.kit.LocalPairCopyTest

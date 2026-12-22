@@ -1,6 +1,8 @@
 import 'package:flutter/widgets.dart' show ValueChanged, WidgetBuilder;
 
+import 'camera_options.dart';
 import 'photo_crop_ratio.dart';
+export 'camera_options.dart';
 export 'photo_crop_ratio.dart';
 
 /// Media types offered by a single entry point. Photos include live photos.
@@ -21,9 +23,12 @@ class PhotoPickerOptions {
       this.allowLivePhoto = true,
       this.allowDoodle = false,
       this.allowText = false,
+      this.editorOptions,
+      this.outputOptions = const PhotoOutputOptions(),
       this.enableCamera = false,
       this.albumMode = PhotoMediaMode.photoOnly,
       this.photoWallAlbum = false,
+      this.usePhotoWallGrid = false,
       this.captureMode = PhotoMediaMode.photoOnly,
       this.currentAlbumImages = false,
       this.currentIOSAlbumMedia = false,
@@ -44,6 +49,9 @@ class PhotoPickerOptions {
       this.maxVideoDuration,
       this.maxRecordingDuration = const Duration(minutes: 1),
       this.saveCapturedToAlbum = false});
+
+  final PhotoEditorOptions? editorOptions;
+  final PhotoOutputOptions outputOptions;
 
   /// Show a camera entry in the album picker. Captures share [maxCount].
   final bool enableCamera;
@@ -69,6 +77,11 @@ class PhotoPickerOptions {
 
   /// Use the photo wall's image list and upload actions on the album screen.
   final bool photoWallAlbum;
+
+  /// Opt into the three-column gallery and bottom-right check marks without
+  /// enabling wall uploads or changing selection and confirmation behavior.
+  /// HarmonyOS uses the system picker when full library access is unavailable.
+  final bool usePhotoWallGrid;
 
   /// Use the current still rendition, as displayed by the system album.
   final bool currentAlbumImages;
