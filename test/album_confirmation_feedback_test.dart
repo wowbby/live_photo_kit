@@ -25,7 +25,10 @@ class _Album {
   int confirmations = 0;
 
   Future<void> open(WidgetTester tester,
-      {String completionLabel = '完成', bool uploading = false}) async {
+      {String completionLabel = '完成',
+      bool uploading = false,
+      int photoCount = 1,
+      bool usePhotoWallGrid = false}) async {
     const channel = MethodChannel('com.fluttercandies/photo_manager');
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(channel, (call) async {
@@ -35,18 +38,29 @@ class _Album {
         case 'getAssetPathList':
           return {
             'data': [
-              {'id': 'all', 'name': 'Album', 'isAll': true, 'assetCount': 1}
+              {
+                'id': 'all',
+                'name': 'Album',
+                'isAll': true,
+                'assetCount': photoCount
+              }
             ]
           };
         case 'isLocallyAvailable':
           return true;
         case 'getAssetCountFromPath':
-          return 1;
+          return photoCount;
         case 'getAssetListPaged':
         case 'getAssetListRange':
           return {
             'data': [
-              {'id': 'photo', 'type': 1, 'width': 1, 'height': 1}
+              for (var i = 0; i < photoCount; i++)
+                {
+                  'id': i == 0 ? 'photo' : 'photo-$i',
+                  'type': 1,
+                  'width': 1,
+                  'height': 1
+                }
             ]
           };
         case 'getThumb':
@@ -72,8 +86,10 @@ class _Album {
                 bridge.preparation.finish();
               }
             }),
-        options: const PhotoPickerOptions(
-            currentAlbumImages: true, embeddedInHostRoute: true));
+        options: PhotoPickerOptions(
+            usePhotoWallGrid: usePhotoWallGrid,
+            currentAlbumImages: true,
+            embeddedInHostRoute: true));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 100));
     final check = find.byKey(const Key('album-select-photo')).hitTestable();
@@ -238,8 +254,12 @@ void main() {
 
   testWidgets('local size error survives the embedded action bar rebuild',
       (tester) async {
+    tester.view.physicalSize = const Size(1170, 2532);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
     final album = _Album();
-    await album.open(tester);
+    await album.open(tester, photoCount: 30, usePhotoWallGrid: true);
     await tester.tap(complete);
     await tester.pump();
     expect(tester.widget<FilledButton>(complete).onPressed, isNull);
@@ -251,8 +271,16 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(message), findsOneWidget);
     expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
+    final check = find.byKey(const Key('album-select-photo'));
+    expect(tester.getBottomLeft(check).dy,
+        lessThanOrEqualTo(tester.getTopLeft(find.text(message)).dy));
 
-    await tester.tap(find.byKey(const Key('album-select-photo')).hitTestable());
+    tester.platformDispatcher.textScaleFactorTestValue = 1.5;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    await tester.pumpAndSettle();
+    expect(tester.getBottomLeft(check).dy,
+        lessThanOrEqualTo(tester.getTopLeft(find.text(message)).dy));
+    await tester.tap(check.hitTestable());
     await tester.pumpAndSettle();
     expect(find.text(message), findsNothing);
     expect(tester.widget<FilledButton>(complete).onPressed, isNull);

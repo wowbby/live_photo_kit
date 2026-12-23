@@ -77,13 +77,40 @@ class EditableAssetPickerDelegate
   double get itemSpacing =>
       _wallGrid ? PhotoWallAlbumStyle.gridSpacing : super.itemSpacing;
 
+  static const _noticePadding = EdgeInsets.all(12);
+
   @override
-  Widget assetsGridBuilder(BuildContext context) => _wallGrid
-      ? Padding(
-          padding: const EdgeInsets.symmetric(
-              horizontal: PhotoWallAlbumStyle.gridInset),
-          child: super.assetsGridBuilder(context))
-      : super.assetsGridBuilder(context);
+  Widget assetsGridBuilder(BuildContext context) {
+    final grid = super.assetsGridBuilder(context);
+    final content = _wallGrid
+        ? Padding(
+            padding: const EdgeInsets.symmetric(
+                horizontal: PhotoWallAlbumStyle.gridInset),
+            child: grid)
+        : grid;
+    if (!isAppleOS(context) || _photoWall) return content;
+
+    // The Apple picker overlays its toolbar. Leave the last row selectable
+    // even when the notice wraps or the user increases the text size.
+    return LayoutBuilder(builder: (context, bounds) {
+      final message = _error;
+      var bottom = 0.0;
+      if (message != null) {
+        final painter = TextPainter(
+          text: TextSpan(
+              text: message, style: DefaultTextStyle.of(context).style),
+          textDirection: Directionality.of(context),
+          textScaler: MediaQuery.textScalerOf(context),
+          locale: Localizations.maybeLocaleOf(context),
+        )..layout(
+            maxWidth: (bounds.maxWidth - _noticePadding.horizontal)
+                .clamp(0.0, double.infinity));
+        bottom = painter.height + _noticePadding.vertical;
+        painter.dispose();
+      }
+      return Padding(padding: EdgeInsets.only(bottom: bottom), child: content);
+    });
+  }
 
   @override
   Widget backButton(BuildContext context) => _photoWall
@@ -647,8 +674,10 @@ class EditableAssetPickerDelegate
                       },
                     )),
           if (_error != null)
-            Padding(
-              padding: const EdgeInsets.all(12),
+            Container(
+              alignment: Alignment.center,
+              color: _photoWall ? Colors.white : MediaStyle.canvas,
+              padding: _noticePadding,
               child: Text(_error!,
                   style: TextStyle(
                       color: _photoWall
