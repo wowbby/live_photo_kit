@@ -6,7 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:live_photo_kit/src/api/photo_picker.dart'
-    show PhotoUploadFailed;
+    show PhotoKitErrorCode, PhotoKitException, PhotoUploadFailed;
 import 'package:live_photo_kit/src/api/photo_picker_options.dart';
 import 'package:live_photo_kit/src/media/media_bridge.dart';
 import 'package:live_photo_kit/src/media/photo_preparation.dart';
@@ -235,6 +235,33 @@ void main() {
   },
       variant:
           TargetPlatformVariant({TargetPlatform.iOS, TargetPlatform.android}));
+
+  testWidgets('local size error survives the embedded action bar rebuild',
+      (tester) async {
+    final album = _Album();
+    await album.open(tester);
+    await tester.tap(complete);
+    await tester.pump();
+    expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+
+    const message = '图片压缩后仍超过 32 字节，请重新选择或拍摄。';
+    album.read.completeError(const PhotoKitException(
+        PhotoKitErrorCode.invalidArgument, message,
+        retryable: true));
+    await tester.pumpAndSettle();
+    expect(find.text(message), findsOneWidget);
+    expect(tester.widget<FilledButton>(complete).onPressed, isNotNull);
+
+    await tester.tap(find.byKey(const Key('album-select-photo')).hitTestable());
+    await tester.pumpAndSettle();
+    expect(find.text(message), findsNothing);
+    expect(tester.widget<FilledButton>(complete).onPressed, isNull);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(await album.result, isNull);
+  },
+      variant: const TargetPlatformVariant(
+          {TargetPlatform.android, TargetPlatform.iOS}));
 
   testWidgets('a fast single image completes without showing preparation text',
       (tester) async {

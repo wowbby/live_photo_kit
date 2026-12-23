@@ -518,7 +518,8 @@ class EditableAssetPickerDelegate
   Widget confirmButton(BuildContext context, {bool spinning = false}) =>
       AnimatedBuilder(
         animation: Listenable.merge([provider, _revision]),
-        builder: (context, _) => FilledButton(
+        // Keep the album context when preparation replaces the button subtree.
+        builder: (_, __) => FilledButton(
           key: const Key('album-complete'),
           onPressed: _canComplete && !_viewing && !_completing
               ? () => _confirm(context)
