@@ -27,6 +27,9 @@ final class PhotoCaptureCoordinator: NSObject, UIImagePickerControllerDelegate,
         var export: AVAssetExportSession?
         var output: CapturePhotoFile?
         var picker: CaptureCameraController?
+        weak var origin: UIViewController?
+        weak var scene: UIWindowScene?
+        var activationWait: CaptureActivationWait?
         var captureTimeout: DispatchWorkItem?
         init(mode: CaptureMode, durationMs: Int64, moviePath: String?, saveToAlbum: Bool, result: @escaping FlutterResult) {
             self.mode = mode; self.durationMs = durationMs; self.moviePath = moviePath
@@ -77,6 +80,8 @@ final class PhotoCaptureCoordinator: NSObject, UIImagePickerControllerDelegate,
         let cameraSession = arguments["cameraSession"] as? Bool == true
         let current = Session(mode: mode, durationMs: durationMs, moviePath: moviePath,
                               saveToAlbum: saveToAlbum && !cameraSession, result: result)
+        current.origin = host
+        current.scene = host.viewIfLoaded?.window?.windowScene
         current.cameraSession = cameraSession
         current.retake = cameraSession && arguments["retake"] as? Bool == true
         let minimum = (arguments["minRecordingDurationMs"] as? NSNumber)?.int64Value ?? 0
@@ -174,7 +179,27 @@ final class PhotoCaptureCoordinator: NSObject, UIImagePickerControllerDelegate,
 
     private func presentCamera(_ current: Session) {
         guard session === current, current.phase == .preparing, !disposed else { return }
-        guard let host = presenter(), host.viewIfLoaded?.window != nil,
+        // AVFoundation can confirm access before the system permission sheet
+        // has finished dismissing. Wait only for the scene that started capture.
+        if let scene = current.scene, scene.activationState == .foregroundInactive {
+            current.activationWait = CaptureActivationWait(
+                scene: scene, activation: UIScene.didActivateNotification,
+                interruptions: [UIScene.didEnterBackgroundNotification, UIScene.didDisconnectNotification]
+            ) { [weak self, weak current] active in
+                guard let self, let current, self.session === current,
+                      current.phase == .preparing, !self.disposed else { return }
+                current.activationWait = nil
+                if active { self.showCamera(current) }
+                else { self.finish(current, value: self.error("busy", "当前页面暂时无法打开相机。")) }
+            }
+            return
+        }
+        showCamera(current)
+    }
+
+    private func showCamera(_ current: Session) {
+        guard let scene = current.scene, scene.activationState == .foregroundActive,
+              let host = presenter(), host === current.origin, host.viewIfLoaded?.window?.windowScene === scene,
               host.presentedViewController == nil, !host.isBeingDismissed else {
             finish(current, value: error("busy", "当前页面暂时无法打开相机。")); return
         }
@@ -421,6 +446,8 @@ final class PhotoCaptureCoordinator: NSObject, UIImagePickerControllerDelegate,
     private func finish(_ current: Session, value: Any?, keep: Bool = false, animated: Bool = true) {
         guard session === current, current.phase != .finishing else { return }
         current.phase = .finishing
+        current.activationWait?.cancel()
+        current.activationWait = nil
         current.videoCamera?.close()
         current.export?.cancelExport()
         current.export = nil

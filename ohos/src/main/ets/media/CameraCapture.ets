@@ -92,15 +92,19 @@ export class CameraCapture {
         this.validateDestination(videoPath, false);
         const permissions: Permissions[] = ['ohos.permission.CAMERA'];
         if (mode === 'videoOnly') permissions.push('ohos.permission.MICROPHONE');
-        const permission = await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(this.context, permissions);
-        if (permission.authResults.length !== permissions.length || permission.authResults.some((value: number) => value !== 0)) {
-          throw new CameraCaptureError('permission_denied', mode === 'videoOnly' ? '录像需要相机和麦克风权限。' : '拍摄需要相机权限。');
+        // A batched request can still prompt for audio after the user denies camera access.
+        const manager = abilityAccessCtrl.createAtManager();
+        for (const permission of permissions) {
+          const result = await manager.requestPermissionsFromUser(this.context, [permission]);
+          this.checkAttached();
+          if (sourceVisit && !sourceVisit.isCurrent()) return null;
+          if (result.authResults.length !== 1 || result.authResults[0] !== abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED) {
+            throw new CameraCaptureError('permission_denied', mode === 'videoOnly' ? '录像需要相机和麦克风权限。' : '拍摄需要相机权限。');
+          }
         }
-        this.checkAttached();
         this.request = new CaptureRequest(mode, destinationPath, videoPath, limitMs, reviewVideo, confirmText, cameraSession, minimumMs);
         if (sourceVisit) {
           const request = this.request;
-          if (!sourceVisit.isCurrent()) return null;
           sourceVisit.onEnd = (): void => { request.cancelled = true; request.cancel?.(); };
         }
         created = true;

@@ -6,6 +6,10 @@ xcrun swiftc ios/Classes/MediaResourceValidation.swift ios/Classes/MediaResource
   -o artifacts/ios-native-tests/resource-tests
 artifacts/ios-native-tests/resource-tests
 
+xcrun swiftc ios/Classes/CaptureActivationWait.swift ios/NativeTests/CaptureActivationTests.swift \
+  -o artifacts/ios-native-tests/activation-tests
+artifacts/ios-native-tests/activation-tests
+
 xcrun swiftc ios/Classes/CapturePhotoFile.swift ios/NativeTests/CapturePhotoFileTests.swift \
   -o artifacts/ios-native-tests/capture-file-tests
 artifacts/ios-native-tests/capture-file-tests

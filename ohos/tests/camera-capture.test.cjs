@@ -12,7 +12,7 @@ function setup(t) {
   fs.mkdirSync(context.filesDir);fs.mkdirSync(context.cacheDir);
   const folder=path.join(context.filesDir,'.photo_kit_drafts','session_test');fs.mkdirSync(folder,{recursive:true});fs.writeFileSync(path.join(folder,'.owner.json'),JSON.stringify({owner:'live_photo_kit',schemaVersion:1}));
   const destination=path.join(folder,'capture.jpg'), album=path.join(root,'album.jpg');
-  const state={cameraCount:1,picks:0,saves:0,releaseCount:0,copyError:false,profile:null};
+  const state={cameraCount:1,picks:0,saves:0,releaseCount:0,copyError:false,profile:null,requests:[],opened:false};
   const jpg=Buffer.from([255,216,255,224,1,2,3,255,217]);
   const native={
     OpenMode:{READ_ONLY:0,READ_WRITE:2,WRITE_ONLY:1,CREATE:fs.constants.O_CREAT,NOFOLLOW:fs.constants.O_NOFOLLOW,TRUNC:fs.constants.O_TRUNC},
@@ -38,14 +38,15 @@ function setup(t) {
   const module={exports:{}};
   const source=fs.readFileSync('ohos/src/main/ets/media/CameraCapture.ets','utf8');
   vm.runInNewContext(ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2020,module:ts.ModuleKind.CommonJS}}).outputText,{module,exports:module.exports,Map,Set,Promise,Error,Number,Uint8Array,ArrayBuffer,
+    wrapBuilder:builder=>builder,
     require(id){if(id==='./PhotoSourceSession')return sessionModule.exports;
       if(id==='./DraftSession')return draftModule.exports;
-      if(id==='./CaptureRoute')return {CaptureRequest:class {}, CaptureRoute:{open:async()=>{state.opened=true;return null;}}};
+      if(id==='./CaptureRoute')return {CaptureRequest:class {}, CaptureRoute:{open:async()=>{state.opened=true;return null;},releaseCover(){}}};
       if(id==='@ohos.abilityAccessCtrl')return {default:{GrantStatus:{PERMISSION_GRANTED:0},createAtManager:()=>({
         checkAccessTokenSync:(token,permission)=>{assert.equal(token,17);assert.equal(permission,'ohos.permission.WRITE_IMAGEVIDEO');return state.writeGranted?0:-1;},
         requestPermissionsFromUser:async (_,names)=>{
-        state.requested=Array.from(names);
-        return {authResults:state.requested.map(name=>name.endsWith('MICROPHONE')?-1:0)};
+          state.requests.push(Array.from(names));
+          return {authResults:names.map(name=>name===state.denied?-1:0)};
       }})}};
       return {default: id==='@ohos.file.fs'?native:id==='@ohos.file.fileuri'?{getUriFromPath:p=>`file://local${p}`}:
       id==='@ohos.multimedia.camera'?{getCameraManager:()=>({getSupportedCameras:()=>Array(state.cameraCount).fill({})}),CameraPosition:{CAMERA_POSITION_BACK:1}}:
@@ -59,14 +60,48 @@ function setup(t) {
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}));
   return {sessions:sessionModule.exports.PhotoSourceSession,state,capture,newCapture:()=>new module.exports.CameraCapture(context),destination,album,root,context,jpg};
 }
-test('mixed mode opens with camera alone while video-only requires the microphone',async t=>{
-  const s=setup(t), videoPath=path.join(path.dirname(s.destination),'recording.mp4');
-  assert.equal(await s.capture.capture(s.destination,false,'photoAndVideo',videoPath),null);
-  assert.deepEqual(s.state.requested,['ohos.permission.CAMERA']);
+const camera='ohos.permission.CAMERA', microphone='ohos.permission.MICROPHONE';
+function openCamera(s,mode='videoOnly',cameraSession=true) {
+  const videoPath=path.join(path.dirname(s.destination),'recording.mp4');
+  return s.capture.capture(s.destination,false,mode,videoPath,60000,false,'使用',cameraSession);
+}
+for(const mode of ['photoOnly','photoAndVideo'])test(mode+' opens with only the camera permission',async t=>{
+  const s=setup(t);
+  s.state.denied=microphone;
+  assert.equal(await openCamera(s,mode),null);
+  assert.deepEqual(s.state.requests,[[camera]]);
   assert.equal(s.state.opened,true);
-  s.state.opened=false;
-  await assert.rejects(s.capture.capture(s.destination,false,'videoOnly',videoPath),e=>e.code==='permission_denied');
-  assert.deepEqual(s.state.requested,['ohos.permission.CAMERA','ohos.permission.MICROPHONE']);
+});
+test('video-only asks for the microphone only after camera approval',async t=>{
+  const s=setup(t);
+  const pending=openCamera(s);
+  assert.deepEqual(s.state.requests,[[camera]]);
+  assert.equal(await pending,null);
+  assert.deepEqual(s.state.requests,[[camera],[microphone]]);
+  assert.equal(s.state.opened,true);
+});
+for(const denied of [camera,microphone])test('video-only stops immediately on denial of '+denied,async t=>{
+  const s=setup(t);
+  s.state.denied=denied;
+  await assert.rejects(openCamera(s),e=>e.code==='permission_denied');
+  assert.deepEqual(s.state.requests,denied===camera?[[camera]]:[[camera],[microphone]]);
+  assert.equal(s.state.opened,false);
+});
+test('detaching during camera permission stops the microphone request',async t=>{
+  const s=setup(t);
+  const pending=openCamera(s);
+  s.capture.dispose();
+  await assert.rejects(pending,e=>e.code==='capture_cancelled');
+  assert.deepEqual(s.state.requests,[[camera]]);
+  assert.equal(s.state.opened,false);
+});
+test('ending a host visit during camera permission stops the microphone request',async t=>{
+  const s=setup(t);
+  s.sessions.begin('host','camera','video',1);
+  const pending=openCamera(s,'videoOnly',false);
+  s.sessions.end('host');
+  assert.equal(await pending,null);
+  assert.deepEqual(s.state.requests,[[camera]]);
   assert.equal(s.state.opened,false);
 });
 test('sandbox saveUri is always explicit; default capture never calls album APIs',async t=>{
