@@ -10,7 +10,7 @@ import android.widget.ImageView
 import kotlin.math.roundToInt
 
 internal object MediaControls {
-    val accent = Color.rgb(0x02, 0xC1, 0x60)
+    val accent = Color.rgb(0x13, 0xBD, 0xC0)
     val surface = Color.argb(205, 31, 37, 39)
 
     fun dp(context: Context, value: Int) = (context.resources.displayMetrics.density * value).roundToInt()

@@ -56,6 +56,11 @@ async function setup(sensorAngle = 90, cameraSession = false) {
   return {camera, state};
 }
 
+test('the active flash vector uses the app accent', () => {
+  const icon = fs.readFileSync('ohos/src/main/resources/base/media/live_photo_flash.svg', 'utf8');
+  assert.match(icon, /stroke="#13BDC0"/i);
+});
+
 test('a mixed still retains live controls, while a retake clears the previous settings', async () => {
   const {camera, state} = await setup();
   assert.equal(camera.setZoom(3), true);

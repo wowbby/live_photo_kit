@@ -89,6 +89,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(album.selectedAssets, [video]);
     expect(tester.widget<PhotoWallSelectionMark>(mark).selected, isTrue);
+    final fill = tester.widget<Container>(
+        find.descendant(of: icon, matching: find.byType(Container)));
+    expect((fill.decoration as BoxDecoration).color, const Color(0xff13bdc0));
     await tester.tap(icon);
     await tester.pumpAndSettle();
     expect(album.selectedAssets, isEmpty);

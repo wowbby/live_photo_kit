@@ -88,7 +88,7 @@ void main() {
     void expectActiveConfirm() {
       final button = tester.widget<MaterialButton>(confirm);
       expect(button.onPressed, isNotNull);
-      expect(button.color, const Color(0xff02c160));
+      expect(button.color, const Color(0xff13bdc0));
       expect(labelColor(), Colors.white);
     }
 

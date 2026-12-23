@@ -108,7 +108,7 @@ class _Album {
     final enabled = tester.widget<FilledButton>(complete);
     expect(enabled.onPressed, isNotNull);
     expect(
-        enabled.style!.backgroundColor!.resolve({}), const Color(0xff02c160));
+        enabled.style!.backgroundColor!.resolve({}), const Color(0xff13bdc0));
     expect(enabled.style!.foregroundColor!.resolve({}), Colors.white);
   }
 }
@@ -335,7 +335,7 @@ void main() {
             .style!
             .backgroundColor!
             .resolve({WidgetState.disabled}),
-        const Color(0xff02c160));
+        const Color(0xff13bdc0));
     expect(tester.getRect(complete), bounds);
     expect(tester.getRect(cancel).center.dy, closeTo(bounds.center.dy, 1));
     expect(find.text('取消准备'), findsNothing);

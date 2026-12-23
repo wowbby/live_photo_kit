@@ -1,7 +1,7 @@
 import UIKit
 
 enum MediaControlStyle {
-    static let accent = UIColor(red: 2 / 255, green: 193 / 255, blue: 96 / 255, alpha: 1)
+    static let accent = UIColor(red: 19 / 255, green: 189 / 255, blue: 192 / 255, alpha: 1)
     static let surface = UIColor(red: 31 / 255, green: 37 / 255, blue: 39 / 255, alpha: 0.82)
     static let cameraNavigation = UIColor(white: 0, alpha: 0.4)
     static let symbolSize = UIImage.SymbolConfiguration(pointSize: 21, weight: .medium)

@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import '../api/photo_picker.dart' show PhotoUploadFailed;
 import '../media/media_bridge.dart' show MediaBridge, describeMediaError;
 import '../media/photo_preparation.dart';
+import '../media_colors.dart';
 
 /// Return an inline message only when the error has no transient presentation.
 String? showPhotoConfirmationError(
@@ -66,7 +67,7 @@ abstract final class MediaStyle {
   static const line = Color(0xff394344);
   static const ink = Color(0xfff3f7f6);
   static const muted = Color(0xffb5c1bf);
-  static const accent = Color(0xff02c160);
+  static const accent = MediaColors.accent;
   static const onAccent = Colors.white;
   static const warning = Color(0xffffc799);
 

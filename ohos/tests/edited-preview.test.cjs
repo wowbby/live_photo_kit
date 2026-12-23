@@ -70,7 +70,8 @@ test('photo wall styles only the photo grid and preserves dark preview and URI g
   assert.deepEqual(authorized, []);
   const normal = createPicker(t, 9, [], undefined, undefined, false, 'image', [], 26).view;
   const video = createPicker(t, 1, [], undefined, undefined, false, 'video', wall, 26).view;
-  assert.notEqual(view.options.checkBoxColor, normal.options.checkBoxColor);
+  assert.equal(view.options.checkBoxColor, '#FF23CBD3');
+  assert.equal(normal.options.checkBoxColor, '#FF13BDC0');
   assert.equal(video.options.checkBoxColor, normal.options.checkBoxColor);
   const older = createPicker(t, 9, [], undefined, undefined, false, 'image', wall, 17).view;
   assert.equal(older.options.uiComponentColorMode, undefined);
@@ -137,7 +138,7 @@ test('single selection replaces its previous URI and tolerates the old deselect 
   const a = 'file://media/Photo/1', b = 'file://media/Photo/2';
   const {view} = createPicker(t, 1, [a]);
   assert.equal(view.options.selectMode, 0);
-  assert.equal(view.options.checkBoxColor, '#FF02C160');
+  assert.equal(view.options.checkBoxColor, '#FF13BDC0');
   assert.equal(view.options.checkboxTextColor, '#FFFFFFFF');
   view.selected(b);
   view.deselected(a);
@@ -330,12 +331,12 @@ test('confirmation re-reads the file, clears the expired grant and allows immedi
   assert.equal(await accepted,null);assert.equal(accepts(uri),true);
 });
 
-test('the new album fallback uses an aqua checkbox for mixed and video selection without changing legacy styles', t => {
+test('the custom media grid uses the app accent for photos, videos and mixed selection', t => {
   for (const [mode,mime] of [['photoOnly',1],['videoOnly',2],['photoAndVideo',3]]) {
-    const settings=[['albumMode',mode],['usePhotoWallGrid',true],['photoWallAccent','#FF23CBD3'],['gridInset',15]];
+    const settings=[['albumMode',mode],['usePhotoWallGrid',true],['photoWallAccent','#FF13BDC0'],['gridInset',15]];
     const {view}=createPicker(t,9,[],undefined,undefined,false,'image',settings,26);
     assert.equal(view.options.MIMEType,mime);
-    assert.equal(view.options.checkBoxColor,'#FF23CBD3');
+    assert.equal(view.options.checkBoxColor,'#FF13BDC0');
     assert.equal(view.options.checkboxTextColor,'#FFFFFFFF');
     assert.equal(view.options.gridMargin.left,15);
     assert.equal(view.options.gridMargin.right,15);
@@ -350,6 +351,7 @@ test('local grid margins respect the SDK, provided inset and legacy routes', t =
     createPicker(t,9,[],undefined,undefined,false,'image',settings,sdk).view.options;
   const local = [['usePhotoWallGrid',true],['gridInset',18],['photoWallAccent','#FF26D0D4']];
   assert.equal(options(local,13).gridMargin,undefined);
+  assert.equal(options(local,14).checkBoxColor,'#FF26D0D4');
   assert.equal(options(local,14).gridMargin.left,18);
   assert.equal(options([['gridInset',18]],26).gridMargin,undefined);
   assert.equal(options([['usePhotoWallGrid',true]],26).gridMargin,undefined);

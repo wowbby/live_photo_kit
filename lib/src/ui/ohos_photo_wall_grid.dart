@@ -40,6 +40,7 @@ class OhosPhotoWallGrid extends StatefulWidget {
     required this.albumId,
     this.mode = PhotoMediaMode.photoOnly,
     this.dark = false,
+    this.selectedColor = PhotoWallAlbumStyle.accent,
     required this.selectedIds,
     required this.assetFor,
     required this.allowLivePhoto,
@@ -50,6 +51,7 @@ class OhosPhotoWallGrid extends StatefulWidget {
   final String albumId;
   final PhotoMediaMode mode;
   final bool dark;
+  final Color selectedColor;
   final List<String> selectedIds;
   final SelectedAsset Function(String) assetFor;
   final bool allowLivePhoto;
@@ -195,6 +197,7 @@ class _OhosPhotoWallGridState extends State<OhosPhotoWallGrid> {
                       child: PhotoWallSelectionMark(
                           key: ValueKey('album-select-${photo.id}'),
                           selected: selected,
+                          selectedColor: widget.selectedColor,
                           semanticLabel: selected ? '取消选择$kind' : '选择$kind',
                           targetSize: (edge * .65).clamp(0.0, 48.0),
                           onTap: () => widget.onSelect(photo.id))),

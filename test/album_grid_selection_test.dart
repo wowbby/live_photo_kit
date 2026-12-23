@@ -142,7 +142,7 @@ void main() {
         expect((style.border as Border).top.width, 1.5);
         return;
       }
-      expect(style.color, const Color(0xff02c160));
+      expect(style.color, const Color(0xff13bdc0));
       expect(tester.getSize(check), const Size.square(24));
       final index = find.descendant(of: area, matching: find.text('$order'));
       expect(index, findsOneWidget);

@@ -13,6 +13,7 @@ import 'photo_wall_album_style.dart';
 import 'ohos_photo_wall_grid.dart';
 import 'picker_route_completion.dart';
 import '../media/photo_preparation.dart';
+import '../media_colors.dart';
 import 'captured_photo_strip.dart';
 import 'capture_photo_review.dart';
 import 'media_style.dart';
@@ -1052,6 +1053,9 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                               albumId: _wallAlbumId,
                               mode: _mode,
                               dark: _localGrid,
+                              selectedColor: _localGrid
+                                  ? MediaStyle.accent
+                                  : PhotoWallAlbumStyle.accent,
                               selectedIds: _ids,
                               allowLivePhoto:
                                   widget.bridge.options.allowLivePhoto,
@@ -1078,7 +1082,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                                   'usePhotoWallGrid': true,
                                   'gridInset': PhotoWallAlbumStyle.gridInset,
                                   'photoWallAccent':
-                                      _arkColor(PhotoWallAlbumStyle.accentArgb),
+                                      _arkColor(MediaColors.accentArgb),
                                 },
                                 if (wallAlbum) ...{
                                   'photoWallAlbum': true,

@@ -69,6 +69,10 @@ class EditableAssetPickerDelegate
   bool get _wallGrid => _photoWall || bridge.options.usePhotoWallGrid;
 
   @override
+  Color interactiveTextColor(BuildContext context) =>
+      _photoWall ? super.interactiveTextColor(context) : MediaStyle.accent;
+
+  @override
   Color get thumbnailPlaceholderColor => _wallGrid
       ? PhotoWallAlbumStyle.thumbnailPlaceholder
       : super.thumbnailPlaceholderColor;
@@ -872,6 +876,8 @@ class EditableAssetPickerDelegate
             ? PhotoWallSelectionMark(
                 key: ValueKey('album-select-${asset.id}'),
                 selected: order != null,
+                selectedColor:
+                    _photoWall ? PhotoWallAlbumStyle.accent : MediaStyle.accent,
                 semanticLabel: label,
                 targetSize: targetSize,
                 onTap: toggle,

@@ -12,12 +12,14 @@ class PhotoWallSelectionMark extends StatelessWidget {
     required this.onTap,
     required this.semanticLabel,
     this.targetSize = 48,
+    this.selectedColor = PhotoWallAlbumStyle.accent,
   });
 
   final bool selected;
   final VoidCallback onTap;
   final String semanticLabel;
   final double targetSize;
+  final Color selectedColor;
 
   @override
   Widget build(BuildContext context) => Semantics(
@@ -38,7 +40,8 @@ class PhotoWallSelectionMark extends StatelessWidget {
                   alignment: Alignment.bottomRight,
                   child: Padding(
                     padding: const EdgeInsets.only(right: 6, bottom: 6),
-                    child: PhotoWallCheckIcon(selected: selected),
+                    child: PhotoWallCheckIcon(
+                        selected: selected, selectedColor: selectedColor),
                   ),
                 ),
               ),
@@ -47,8 +50,13 @@ class PhotoWallSelectionMark extends StatelessWidget {
 }
 
 class PhotoWallCheckIcon extends StatelessWidget {
-  const PhotoWallCheckIcon({super.key, required this.selected});
+  const PhotoWallCheckIcon({
+    super.key,
+    required this.selected,
+    this.selectedColor = PhotoWallAlbumStyle.accent,
+  });
   final bool selected;
+  final Color selectedColor;
 
   @override
   Widget build(BuildContext context) => Container(
@@ -56,8 +64,7 @@ class PhotoWallCheckIcon extends StatelessWidget {
         height: 20,
         decoration: BoxDecoration(
           shape: BoxShape.circle,
-          color:
-              selected ? PhotoWallAlbumStyle.accent : const Color(0x38000000),
+          color: selected ? selectedColor : const Color(0x38000000),
           border: selected ? null : Border.all(color: const Color(0xccffffff)),
         ),
         child: selected

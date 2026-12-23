@@ -1,1 +1,1 @@
-export const MEDIA_ACCENT: string = '#FF02C160';
+export const MEDIA_ACCENT: string = '#FF13BDC0';

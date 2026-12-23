@@ -257,7 +257,7 @@ void main() {
     final label = find.descendant(of: done, matching: find.byType(RichText));
     expect(tester.widget<RichText>(label).text.style?.color, Colors.white);
     final fill = find.descendant(of: done, matching: find.byType(Material));
-    expect(tester.widget<Material>(fill).color, const Color(0xff02c160));
+    expect(tester.widget<Material>(fill).color, const Color(0xff13bdc0));
     final initialBounds = tester.getRect(done);
     await tester.tap(done);
     await tester.pump();

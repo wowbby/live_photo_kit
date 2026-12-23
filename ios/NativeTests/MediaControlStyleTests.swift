@@ -9,27 +9,27 @@ enum MediaControlStyleTests {
     }
 
     static func main() {
-        let green = [2, 193, 96, 255]
+        let accent = [19, 189, 192, 255]
         let white = [255, 255, 255, 255]
         let confirm = UIButton(type: .system)
         MediaControlStyle.confirmation(confirm)
-        precondition(rgb(confirm.backgroundColor) == green)
+        precondition(rgb(confirm.backgroundColor) == accent)
         precondition(rgb(confirm.titleColor(for: .normal)) == white)
 
         let player = UIButton(type: .system)
         MediaControlStyle.icon(player, "pause", "暂停", active: true)
-        precondition(rgb(player.tintColor) == green)
+        precondition(rgb(player.tintColor) == accent)
         MediaControlStyle.icon(player, "play", "播放")
         precondition(rgb(player.tintColor) == white)
 
         let controls = CaptureCameraControls(frame: CGRect(x: 0, y: 0, width: 390, height: 844))
         controls.updateCapabilities(canSwitch: true, hasFlash: true, flashMode: .on)
-        precondition(rgb(controls.flashButton.tintColor) == green)
+        precondition(rgb(controls.flashButton.tintColor) == accent)
         controls.updateCapabilities(canSwitch: true, hasFlash: true, flashMode: .off)
         precondition(rgb(controls.flashButton.tintColor) == white)
         controls.configureVideo(mode: .videoOnly)
         let ring = controls.shutterButton.layer.sublayers?.compactMap { $0 as? CAShapeLayer }.first
-        precondition(rgb(ring?.strokeColor.map { UIColor(cgColor: $0) }) == green)
+        precondition(rgb(ring?.strokeColor.map { UIColor(cgColor: $0) }) == accent)
         // The simulator executable has no UIApplication to dispatch UIControl actions.
         func tap(_ view: CaptureCameraControls) {
             let action = view.shutterButton.actions(forTarget: view, forControlEvent: .touchUpInside)!.first!
@@ -53,7 +53,7 @@ enum MediaControlStyleTests {
                 precondition(button.accessibilityLabel?.isEmpty == false)
             }
             fresh.updateCapabilities(canSwitch: true, hasFlash: true, flashMode: .on)
-            precondition(rgb(fresh.flashButton.tintColor) == green)
+            precondition(rgb(fresh.flashButton.tintColor) == accent)
             let hasHold = fresh.shutterButton.gestureRecognizers?.contains { $0 is UILongPressGestureRecognizer } == true
             precondition(hasHold == (mode != .photoOnly))
             var photos = 0
@@ -71,7 +71,7 @@ enum MediaControlStyleTests {
                 let rings = fresh.shutterButton.layer.sublayers!.compactMap { $0 as? CAShapeLayer }
                 precondition(rings.count == 2 && rings.allSatisfy { $0.lineWidth == 5 })
                 precondition(rgb(UIColor(cgColor: rings[0].strokeColor!)) == [69, 80, 78, 255])
-                precondition(rgb(UIColor(cgColor: rings[1].strokeColor!)) == green)
+                precondition(rgb(UIColor(cgColor: rings[1].strokeColor!)) == accent)
                 // A release before AVFoundation starts must not reactivate the clock.
                 fresh.recordingFinished()
                 fresh.recordingClockStarted(limit: 3)

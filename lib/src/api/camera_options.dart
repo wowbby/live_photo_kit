@@ -1,5 +1,6 @@
 import 'package:flutter/widgets.dart';
 
+import '../media_colors.dart';
 import 'photo_crop_ratio.dart';
 
 /// Order and visibility are both defined by [PhotoEditorOptions.tools].
@@ -19,7 +20,7 @@ class PhotoEditorOptions {
     this.retakeText = '重拍',
     this.cancelText = '取消',
     this.applyText = '完成',
-    this.accent = const Color(0xff07c160),
+    this.accent = MediaColors.accent,
     this.background = const Color(0xff000000),
     this.foreground = const Color(0xffffffff),
     this.icons = const {},

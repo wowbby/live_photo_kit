@@ -111,6 +111,13 @@ void main() {
       expect(captures.single, containsPair('saveToAlbum', false));
       expect(find.byKey(const Key('editor-crop')), findsNothing);
       expect(find.text('使用'), findsOneWidget);
+      expect(
+          tester
+              .widget<FilledButton>(find.byKey(apply))
+              .style!
+              .backgroundColor!
+              .resolve({}),
+          const Color(0xff13bdc0));
       RawImage frame() =>
           tester.widget<RawImage>(find.byKey(const Key('editor-canvas')));
       expect(frame().fit, BoxFit.cover);
@@ -313,6 +320,7 @@ void main() {
           allowEditing: true,
           confirmText: '使用此图',
           editorOptions: const PhotoEditorOptions(
+              accent: Color(0xff7546ab),
               tools: [
                 PhotoEditorTool.rotate,
                 PhotoEditorTool.undo,
@@ -329,6 +337,13 @@ void main() {
       });
       await settle(tester);
       expect(find.text('使用此图'), findsOneWidget);
+      expect(
+          tester
+              .widget<FilledButton>(find.byKey(apply))
+              .style!
+              .backgroundColor!
+              .resolve({}),
+          const Color(0xff7546ab));
       expect(find.byKey(const Key('editor-mirror')), findsNothing);
       expect(find.text('1:1'), findsNothing);
       await tester.tap(find.byKey(const Key('editor-rotate')));
