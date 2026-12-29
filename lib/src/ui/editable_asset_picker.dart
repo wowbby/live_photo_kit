@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 
 import 'package:wechat_assets_picker/wechat_assets_picker.dart';
 
+import '../media/android_photo_wall_provider.dart';
 import '../media/media_asset.dart';
 import '../media/media_bridge.dart';
 import '../api/photo_picker_options.dart';
@@ -573,7 +574,23 @@ class EditableAssetPickerDelegate
         const Icon(Icons.photo_library_outlined,
             color: MediaStyle.muted, size: 36),
         const SizedBox(height: 12),
-        super.emptyIndicator(context),
+        if (provider case final AndroidPhotoWallProvider album) ...[
+          Text(album.readFailed
+              ? '照片读取失败，请重试'
+              : isPermissionLimited
+                  ? '暂无可访问的照片，请调整照片访问权限'
+                  : '暂无照片'),
+          if (isPermissionLimited)
+            TextButton(
+                onPressed: () =>
+                    PhotoManager.presentLimited(type: RequestType.image),
+                child: const Text('管理可访问的照片')),
+          TextButton(
+              key: const Key('photo-wall-retry'),
+              onPressed: album.retry,
+              child: const Text('重新加载')),
+        ] else
+          super.emptyIndicator(context),
       ]);
 
   @override

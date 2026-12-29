@@ -12,6 +12,7 @@ import '../ui/album_route.dart';
 import '../ui/editable_asset_picker.dart';
 import '../ui/inline_motion_view.dart';
 import '../ui/ohos_photo_picker.dart';
+import 'android_photo_wall_provider.dart';
 import 'current_album_image_reads.dart';
 import 'edit_draft_store.dart';
 import 'export_service.dart';
@@ -482,6 +483,8 @@ class MediaBridge {
             message: '未获得照片访问权限。请在系统设置中允许访问照片，然后重试。');
       }
       if (!context.mounted) return null;
+      final selectedAssets =
+          existing.map((s) => s.entity).whereType<AssetEntity>().toList();
       final delegate = EditableAssetPickerDelegate(
         bridge: this,
         initialPermission: permission,
@@ -490,16 +493,22 @@ class MediaBridge {
         completionLabel: completionLabel,
         onConfirm: onConfirm,
         initialSelection: existing,
-        provider: DefaultAssetPickerProvider(
-          selectedAssets:
-              existing.map((s) => s.entity).whereType<AssetEntity>().toList(),
-          maxAssets: maxAssets,
-          requestType: requestType,
-          filterOptions: _albumFilter(),
-          initializeDelayDuration: options.embeddedInHostRoute
-              ? Duration.zero
-              : const Duration(milliseconds: 250),
-        ),
+        provider: platform == 'android' &&
+                options.photoWallAlbum &&
+                requestType == RequestType.image
+            ? AndroidPhotoWallProvider(
+                selectedAssets: selectedAssets,
+                maxAssets: maxAssets,
+                permission: permission)
+            : DefaultAssetPickerProvider(
+                selectedAssets: selectedAssets,
+                maxAssets: maxAssets,
+                requestType: requestType,
+                filterOptions: _albumFilter(),
+                initializeDelayDuration: options.embeddedInHostRoute
+                    ? Duration.zero
+                    : const Duration(milliseconds: 250),
+              ),
       );
       // Permission was checked just above. Mount directly in the host's navigator
       // so that the embedded page can start rendering during its native transition.

@@ -168,7 +168,11 @@ public final class MotionPhotoParser {
                         if(!primaryLength.isEmpty() && positive(primaryLength)!=0) throw new IOException("主图片 Length 必须为 0");
                         String pad=itemProperty(item,"Padding"); padding=pad.isEmpty()?0:positive(pad);
                     } else {
-                        if(semantic.equals("Primary") || !itemProperty(item,"Padding").isEmpty()) throw new IOException("重复 Primary 或非主项包含 Padding");
+                        if(semantic.equals("Primary")) throw new IOException("重复 Primary");
+                        // 小米 JPEG 实况照片会在视频项显式写入零填充，不改变目录中的视频边界。
+                        String itemPadding=itemProperty(item,"Padding");
+                        boolean zeroVideoPadding=primaryMime.equals("image/jpeg") && semantic.equals("MotionPhoto") && itemPadding.equals("0");
+                        if(!itemPadding.isEmpty() && !zeroVideoPadding) throw new IOException("非主项包含无效 Padding");
                         long length=positive(itemProperty(item,"Length"));
                         secondary=add(secondary,length);
                         if(semantic.equals("MotionPhoto")) {

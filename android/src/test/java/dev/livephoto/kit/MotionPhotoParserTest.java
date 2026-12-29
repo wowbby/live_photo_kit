@@ -46,6 +46,20 @@ public final class MotionPhotoParserTest {
                 java.util.Arrays.copyOfRange(auxiliary,2,auxiliary.length)));
         byte[] gainMapJpeg = concat(new byte[]{(byte)0xff,(byte)0xd8},frame,
                 java.util.Arrays.copyOfRange(auxiliary,2,auxiliary.length));
+        String videoItem = "<G:Item I:Mime='video/mp4'";
+        String gainItem = "<G:Item I:Mime='image/jpeg' I:Semantic='GainMap' I:Length='" + gainMapJpeg.length + "'/>";
+        String xiaomi = modern(movie.length, 0, "").replace(videoItem,
+                gainItem + "</rdf:li><rdf:li rdf:parseType='Resource'>" + videoItem + " I:Padding='0'");
+        byte[] motionTail = concat(gainMapJpeg, movie);
+        check("Xiaomi JPEG with zero video padding", jpeg(xiaomi, motionTail), "candidate");
+        standalone(jpeg(xiaomi, motionTail), "Xiaomi HDR JPEG");
+        for (String bad : new String[]{"1", "-1", "abc"}) {
+            String invalid = xiaomi.replace(videoItem + " I:Padding='0'", videoItem + " I:Padding='" + bad + "'");
+            check("invalid video padding " + bad, jpeg(invalid, motionTail), "incomplete");
+        }
+        check("zero padding on gain map", jpeg(xiaomi.replace("I:Semantic='GainMap'",
+                "I:Semantic='GainMap' I:Padding='0'"), motionTail), "incomplete");
+        check("zero video padding with missing gain map", jpeg(xiaomi, movie), "incomplete");
         byte[] disabledHdr = jpeg(xmp("C:MotionPhoto='0'", ""), gainMapJpeg);
         checkDisabledHdr(disabledHdr, movie);
         check("static JPEG with auxiliary HDR gain map", hdr, "still");
@@ -76,6 +90,8 @@ public final class MotionPhotoParserTest {
         String heicXmp=modern(movie.length,8,"").replace("image/jpeg","image/heic");
         String avifXmp=heicXmp.replace("image/heic","image/avif");
         check("HEIC standard mpvd", heif("heic",heicXmp,movie), "candidate");
+        check("HEIC still rejects secondary padding", heif("heic",
+                heicXmp.replace(videoItem, videoItem + " I:Padding='0'"), movie), "incomplete");
         check("AVIF standard mpvd", heif("avif",avifXmp,movie), "candidate");
         check("HEIC missing mpvd", heif("heic",heicXmp,null), "incomplete");
         check("HEIC mpvd missing XMP", heif("heic","",movie), "unsupported");
