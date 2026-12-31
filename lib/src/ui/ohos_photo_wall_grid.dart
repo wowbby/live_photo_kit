@@ -187,6 +187,8 @@ class _OhosPhotoWallGridState extends State<OhosPhotoWallGrid> {
                                   onAccessError: widget.onAccessError))),
                   if (photo.videoSeconds != null)
                     AlbumVideoDuration(seconds: photo.videoSeconds!)
+                  else if (!widget.dark && asset.displaysStatic)
+                    PhotoWallStaticMark(edited: asset.edit != null)
                   else if (photo.moving &&
                       widget.allowLivePhoto &&
                       !asset.displaysStatic)

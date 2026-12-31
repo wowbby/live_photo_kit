@@ -32,11 +32,13 @@ class OhosPhotoPickerScreen extends StatefulWidget {
     this.minDurationSeconds,
     this.maxDurationSeconds,
     this.onConfirm,
+    this.onWallAccessDenied,
     this.enableCamera = false,
     this.saveCapturedToAlbum = false,
   });
 
   final bool enableCamera, saveCapturedToAlbum;
+  final VoidCallback? onWallAccessDenied;
   final MediaBridge bridge;
   final List<SelectedAsset> initialSelection;
   final int maxAssets;
@@ -71,7 +73,8 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   bool _warmingPreview = false;
   bool _completing = false;
   bool _capturing = false;
-  final _completion = PickerRouteCompletion<List<SelectedAsset>>();
+  final _completion = PickerRouteCompletion<List<SelectedAsset>?>();
+  Route<List<SelectedAsset>>? _previewRoute;
   bool _closing = false;
   bool _inNativePreview = false;
   String _albumName = '最近项目';
@@ -89,6 +92,13 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
       widget.bridge.options.photoWallAlbum &&
       widget.bridge.options.albumMode == PhotoMediaMode.photoOnly &&
       !widget.referencesOnly;
+  // The H5 photo wall checks access before pushing Flutter. Never switch
+  // this visit to a system grid if access changes while it is open.
+  bool get _hostWall =>
+      _isWallAlbum &&
+      widget.bridge.options.embeddedInHostRoute &&
+      widget.selectionRequestId == null;
+
   // Local lists can reuse the wall gallery only with an existing full grant.
   // Host-owned URI pickers and limited-access visits stay on the system grid.
   bool get _localGrid =>
@@ -119,6 +129,23 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
       _checkingAccess = false;
     }
     if (!mounted || _closing || _directWall == granted) return;
+    if (_hostWall && !granted) {
+      if (_directWall == true) _closeWallLibrary();
+      _markClosing();
+      setState(() {
+        _directWall = null;
+        _ready = false;
+      });
+      widget.onWallAccessDenied?.call();
+      // Remove only our preview, even beneath a dialog. The album will
+      // complete once it becomes current without popping someone else's route.
+      final preview = _previewRoute;
+      if (preview != null && preview.isActive) {
+        Navigator.of(context).removeRoute(preview);
+      }
+      _completion.finish(ModalRoute.of(context)!, null);
+      return;
+    }
     if (_directWall == true && !granted) _closeWallLibrary();
     setState(() {
       _directWall = granted;
@@ -271,7 +298,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     if (_isWallAlbum || _localGrid) {
-      unawaited(_checkWallAccess(request: _isWallAlbum));
+      unawaited(_checkWallAccess(request: _isWallAlbum && !_hostWall));
     }
     widget.bridge.preparation.addListener(_preparationChanged);
     final lifecycle = WidgetsBinding.instance.lifecycleState;
@@ -772,9 +799,10 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
               reverseTransitionDuration: Duration.zero,
               pageBuilder: (context, _, __) => preview(context))
           : MaterialPageRoute<List<SelectedAsset>>(builder: preview);
+      _previewRoute = route;
       final result = await Future.any(
           [Navigator.of(context).push(route), route.completed]);
-      if (!mounted) return;
+      if (!mounted || _closing) return;
       if (result != null) {
         _markClosing();
         _completion.finish(ModalRoute.of(context)!, result);
@@ -786,6 +814,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
     } catch (error) {
       _showError(error);
     } finally {
+      _previewRoute = null;
       if (mounted && !_closing) {
         setState(() {
           _warmingPreview = false;
@@ -1063,7 +1092,12 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                               onSelect: _toggleWall,
                               onPreview: (id, ids) {
                                 if (_pendingSelections == 0) {
-                                  _preview(focusId: id, albumCandidates: ids);
+                                  _preview(
+                                      focusId: id,
+                                      albumCandidates:
+                                          _isWallAlbum && _ids.contains(id)
+                                              ? null
+                                              : ids);
                                 }
                               },
                               onAccessError: _wallReadError,

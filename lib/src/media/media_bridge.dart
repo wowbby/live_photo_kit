@@ -447,8 +447,10 @@ class MediaBridge {
       }
       if (platform == 'ohos') {
         if (!context.mounted) return null;
+        var accessDenied = false;
         final route = _ohosAlbumRoute((_) => OhosPhotoPickerScreen(
               bridge: this,
+              onWallAccessDenied: () => accessDenied = true,
               initialSelection: existing,
               maxAssets: maxAssets,
               selectionRequestId: options.ohosAlbumRequestId,
@@ -459,6 +461,10 @@ class MediaBridge {
             ));
         final result = await Future.any(
             [Navigator.of(context).push(route), route.completed]);
+        if (accessDenied) {
+          throw PlatformException(
+              code: 'permission_denied', message: '未获得相册访问权限');
+        }
         return result == null ? null : _checkedSelection(result, maxAssets);
       }
       if (!isSupported) {

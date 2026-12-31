@@ -1,6 +1,10 @@
 import { MethodResult } from '@ohos/flutter_ohos';
 
-/** One pending play per view; only positive media progress proves playback. */
+// Local moving photos must reveal a frame promptly. Camera review has its own
+// startup watchdog in Flutter and intentionally runs until the user leaves.
+const FIRST_FRAME_TIMEOUT_MS = 4000;
+
+/** One pending play per view; a timestamp alone cannot prove visible playback. */
 export class InlineMotionSession {
   private pending?: MethodResult;
   private ready: boolean = false;
@@ -13,7 +17,12 @@ export class InlineMotionSession {
   private pause: () => void;
   private reveal: () => void;
 
-  constructor(restart: () => void, pause: () => void, reveal: () => void) {
+  private recover?: () => void;
+  private recovered: boolean = false;
+  private deadline?: number;
+
+  constructor(restart: () => void, pause: () => void, reveal: () => void, recover?: () => void) {
+    this.recover = recover;
     this.restart = restart;
     this.pause = pause;
     this.reveal = reveal;
@@ -26,7 +35,35 @@ export class InlineMotionSession {
     this.pending = result;
     this.played = false;
     this.revealed = false;
+    this.recovered = false;
+    this.watchFirstFrame();
     this.startIfReady();
+  }
+
+  awaitingFrame(): boolean { return this.pending !== undefined && !this.revealed; }
+
+  private cancelDeadline(): void {
+    if (this.deadline === undefined) return;
+    clearTimeout(this.deadline);
+    this.deadline = undefined;
+  }
+
+  private watchFirstFrame(): void {
+    if (!this.recover) return;
+    this.cancelDeadline();
+    this.deadline = setTimeout((): void => this.missingFrame(), FIRST_FRAME_TIMEOUT_MS);
+  }
+
+  private missingFrame(): void {
+    if (!this.awaitingFrame()) return;
+    // Never spin on a missing surface, stuck preparation or repeated failure.
+    if (!this.running || !this.recover || this.recovered) { this.failed(); return; }
+    this.recovered = true;
+    this.ready = false;
+    this.running = false;
+    this.played = false;
+    this.watchFirstFrame();
+    this.recover();
   }
 
   prepared(): void {
@@ -43,19 +80,27 @@ export class InlineMotionSession {
 
   update(seconds: number): void {
     if (!this.pending || !this.running || !Number.isFinite(seconds) || seconds <= 0) return;
-    this.played = true;
+    if (this.revealed) this.played = true;
   }
 
   rendered(): void {
     // A real native first-frame event reveals the surface without waiting for
     // a coarse progress tick. It does not by itself prove dynamic playback.
     if (this.pending && this.running && !this.revealed) {
+      this.cancelDeadline();
       this.revealed = true;
       this.reveal();
     }
   }
 
+  completed(): void {
+    if (!this.running) return;
+    if (this.recover && !this.revealed) { this.missingFrame(); return; }
+    this.finish();
+  }
+
   finish(): void {
+    this.cancelDeadline();
     const pending = this.pending;
     this.pending = undefined;
     this.running = false;
@@ -69,6 +114,7 @@ export class InlineMotionSession {
   }
 
   failed(): void {
+    this.cancelDeadline();
     this.broken = true;
     try { this.pause(); } catch (_) {}
     const pending = this.pending;

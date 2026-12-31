@@ -13,16 +13,16 @@ function setup() {
   const result=()=>({success:v=>results.push(v.get('played')),error:code=>results.push(code)});
   return {session,actions,results,ready,result};
 }
-test('creation never plays; play waits for prepared then restarts, progress proves playback',()=>{
+test('creation never plays; play waits for prepared then restarts, progress and rendering prove playback',()=>{
   const s=setup();assert.ok(s.session,'inline playback state must exist');assert.deepEqual(s.actions,[]);
   s.session.play(s.result());assert.deepEqual(s.actions,[]);s.session.prepared();assert.deepEqual(s.actions,['restart']);
   s.session.update(0);s.session.finish();assert.deepEqual(s.results,[false]);
-  s.session.play(s.result());s.session.update(0.1);s.session.finish();assert.deepEqual(s.results,[false,true]);
+  s.session.play(s.result());s.session.rendered();s.session.update(0.1);s.session.finish();assert.deepEqual(s.results,[false,true]);
 });
 test('stop, background/dispose cancellation resolves pending without accepting late callbacks',()=>{
   const s=setup();assert.ok(s.session);s.session.play(s.result());s.session.stop();s.session.prepared();s.session.update(1);s.session.finish();
   assert.deepEqual(s.results,[false]);assert.deepEqual(s.actions,['pause']);
-  s.session.play(s.result());s.session.update(1);s.session.dispose();assert.deepEqual(s.results,[false,true]);
+  s.session.play(s.result());s.session.rendered();s.session.update(1);s.session.dispose();assert.deepEqual(s.results,[false,true]);
   s.session.play(s.result());assert.equal(s.results[2],'preview_closed');
 });
 test('duplicate play is busy and native playback failure rejects the original call',()=>{
@@ -46,4 +46,10 @@ test('late progress after cancellation or failure cannot uncover the static cove
     s.session.rendered();
     assert.deepEqual(s.ready,[],stop);
   }
+});
+
+test('timestamps behind an unrevealed cover cannot count as visible motion',()=>{
+  const s=setup();s.session.play(s.result());s.session.prepared();
+  s.session.update(0.3);s.session.update(1.0);s.session.finish();
+  assert.deepEqual(s.results,[false]);assert.deepEqual(s.ready,[]);
 });

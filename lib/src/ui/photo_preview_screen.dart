@@ -92,6 +92,9 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   // Photo-wall thumbnails keep their slot for this preview visit, even when
   // unchecked. Only _selection determines the upload order and count.
   late final _wallThumbnails = Map.of(_selection);
+  static const _thumbnailInset = 16.0;
+  static const _thumbnailWidth = 64.0;
+  static const _thumbnailGap = 10.0;
   final _wallThumbnailScroll = ScrollController();
   late final List<SelectedAsset> _assets = [
     ...widget.assets.map((asset) => _selection[asset.id] ?? asset),
@@ -331,12 +334,21 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
     });
   }
 
+  // OHOS can identify a moving photo before both resources are available.
+  // Retry once on settled entry, or when the user explicitly re-enables it.
+  bool _needsMotionRefresh(MediaAsset asset) =>
+      _photoWall &&
+      widget.bridge.platform == 'ohos' &&
+      asset.format == 'movingPhoto' &&
+      asset.status == 'incomplete';
+
   Future<void> _play(MediaAsset asset, {bool revalidate = false}) async {
+    final refresh = _needsMotionRefresh(asset);
     if (!_foreground ||
         !_routeIsCurrent ||
         _playing ||
         _navigating ||
-        !asset.canPreview ||
+        (!asset.canPreview && !refresh) ||
         _assets[_index].displaysStatic ||
         _assets[_index].id != asset.assetId) {
       return;
@@ -349,18 +361,20 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       _notice = null;
     });
     try {
-      // First autoplay already has a freshly inspected snapshot. Native players
-      // retain/validate those exact paths too. Explicit replays still revalidate
-      // after an arbitrary time spent on the page.
-      final current =
-          revalidate ? await widget.bridge.inspect(asset.assetId) : asset;
+      // Keep the existing snapshot for normal autoplay. An incomplete pair
+      // must bypass the cache, including on a user-initiated retry.
+      final current = revalidate || refresh
+          ? await widget.bridge.inspect(asset.assetId, refresh: refresh)
+          : asset;
       if (!mounted ||
           generation != _playGeneration ||
           _assets[_index].id != current.assetId ||
           _assets[_index].displaysStatic) {
         return;
       }
-      if (revalidate) _details[asset.assetId] = Future.value(current);
+      if (revalidate || refresh) {
+        _details[asset.assetId] = Future.value(current);
+      }
       if (!current.canPreview) throw StateError('原始动态资源不可播放，请重新读取照片。');
       setState(() {
         _inlineAsset = current;
@@ -411,7 +425,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
         !widget.bridge.options.allowLivePhoto ||
         selected.displaysStatic ||
         media.assetId != selected.id ||
-        !media.canPreview ||
+        (!media.canPreview && !_needsMotionRefresh(media)) ||
         _playing ||
         _navigating ||
         _autoAttempted.contains(selected.id) ||
@@ -730,6 +744,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       _index = _index.clamp(0, _assets.length - 1);
       _notice = null;
     });
+    _revealBrowsingThumbnail();
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _pages.jumpToPage(_index);
     });
@@ -745,17 +760,25 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   void _revealBrowsingThumbnail() {
     if (!_photoWall || !_allowsSelection) return;
     final id = _assets[_index].id;
-    if (_wallThumbnails.containsKey(id)) return;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (!mounted ||
           _assets[_index].id != id ||
           !_wallThumbnailScroll.hasClients) {
         return;
       }
+      // Unchecked thumbnails retain their slot. An unselected album photo
+      // that has no slot is shown temporarily just after the retained ones.
+      final slot = _wallThumbnails.keys.takeWhile((key) => key != id).length;
+      final start = _thumbnailInset + slot * (_thumbnailWidth + _thumbnailGap);
+      final end = start + _thumbnailWidth;
       final position = _wallThumbnailScroll.position;
-      if (position.pixels < position.maxScrollExtent) {
-        _wallThumbnailScroll.jumpTo(position.maxScrollExtent);
-      }
+      final edge = position.pixels + position.viewportDimension;
+      if (start >= position.pixels && end <= edge) return;
+      final target = start < position.pixels
+          ? start - _thumbnailInset
+          : end + _thumbnailInset - position.viewportDimension;
+      _wallThumbnailScroll.jumpTo(
+          target.clamp(position.minScrollExtent, position.maxScrollExtent));
     });
   }
 
@@ -1251,9 +1274,10 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
         child: ListView.separated(
           controller: _photoWall ? _wallThumbnailScroll : null,
           scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+          padding: const EdgeInsets.symmetric(
+              horizontal: _thumbnailInset, vertical: 8),
           itemCount: thumbnails.length,
-          separatorBuilder: (_, __) => const SizedBox(width: 10),
+          separatorBuilder: (_, __) => const SizedBox(width: _thumbnailGap),
           itemBuilder: (context, index) {
             final item = thumbnails[index];
             final rank = _photoWall
@@ -1268,7 +1292,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                 key: ValueKey('preview-thumbnail-${item.id}'),
                 onTap: _navigating ? null : () => _showSelected(item),
                 child: Container(
-                  width: 64,
+                  width: _thumbnailWidth,
                   clipBehavior: Clip.antiAlias,
                   padding: const EdgeInsets.all(2),
                   decoration: BoxDecoration(

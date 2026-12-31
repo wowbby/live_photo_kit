@@ -280,12 +280,17 @@ class EditableAssetPickerDelegate
   Future<void> _openAsset(
       BuildContext context, int? index, AssetEntity currentAsset,
       {bool editOnEntry = false}) {
-    final candidates = index == null
+    // Tapping a checked photo follows the same order as the Preview button.
+    // Keep album paging available when browsing from an unchecked photo.
+    final selectedOnly = index == null ||
+        (_photoWall &&
+            provider.selectedAssets.any((a) => a.id == currentAsset.id));
+    final candidates = selectedOnly
         ? _selection
         : provider.currentAssets.map(assetFor).toList();
     return _openPhotos(context, candidates,
         candidates.indexWhere((a) => a.id == currentAsset.id),
-        editOnEntry: editOnEntry, browseAlbum: index != null);
+        editOnEntry: editOnEntry, browseAlbum: !selectedOnly);
   }
 
   Future<void> _openPhotos(
@@ -845,20 +850,7 @@ class EditableAssetPickerDelegate
         }
         return Stack(fit: StackFit.expand, children: [
           PhotoThumbnail(selected: selected),
-          Positioned(
-            left: 4,
-            bottom: 4,
-            child: DecoratedBox(
-              decoration: BoxDecoration(
-                  color: Colors.black54,
-                  borderRadius: BorderRadius.circular(3)),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                child: Text(selected.edit != null ? '已编辑' : '静态',
-                    style: const TextStyle(color: Colors.white, fontSize: 11)),
-              ),
-            ),
-          ),
+          PhotoWallStaticMark(edited: selected.edit != null),
         ]);
       },
     );

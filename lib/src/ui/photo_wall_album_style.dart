@@ -164,16 +164,22 @@ class PhotoWallAlbumBar extends StatelessWidget {
   final int count;
   final VoidCallback? onPreview, onUpload;
 
+  // The design uses 15 at a 375-wide phone. Bound the base size, not the
+  // user's text scale, and keep it stable across orientation changes.
+  static double _labelSize(BuildContext context) =>
+      (MediaQuery.sizeOf(context).shortestSide * 15 / 375).clamp(14.0, 17.0);
+
   // The iOS grid accounts for this bar when scrolling the last row into view.
-  static double heightFor(BuildContext context) =>
-      math.max(60, MediaQuery.textScalerOf(context).scale(15) * 1.3 + 28);
+  static double heightFor(BuildContext context) => math.max(60,
+      MediaQuery.textScalerOf(context).scale(_labelSize(context)) * 1.3 + 28);
 
   @override
   Widget build(BuildContext context) {
-    const label =
-        TextStyle(fontSize: 15, height: 1.3, fontWeight: FontWeight.w500);
+    final label = TextStyle(
+        fontSize: _labelSize(context),
+        height: 1.3,
+        fontWeight: FontWeight.w500);
     const horizontal = EdgeInsets.symmetric(horizontal: 12);
-    final uploadLabel = count == 0 ? '上传' : '上传（$count）';
     return ColoredBox(
       color: Colors.white,
       child: SizedBox(
@@ -212,8 +218,19 @@ class PhotoWallAlbumBar extends StatelessWidget {
                   tapTargetSize: MaterialTapTargetSize.padded,
                   textStyle: label,
                 )),
-                child: Text(uploadLabel,
-                    maxLines: 1, overflow: TextOverflow.ellipsis),
+                // Full-width closing punctuation adds invisible trailing space.
+                // Center one run with a gap of two nonbreaking spaces before
+                // the compact count (about 10 logical pixels at PingFang 15).
+                child: count == 0
+                    ? const Text('上传',
+                        maxLines: 1, overflow: TextOverflow.ellipsis)
+                    : Text.rich(
+                        TextSpan(
+                            text: '上传\u00a0\u00a0($count)',
+                            semanticsLabel: '上传（$count）'),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
               ),
             ),
           ]),

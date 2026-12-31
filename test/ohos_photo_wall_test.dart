@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
@@ -5,10 +6,16 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:live_photo_kit/src/api/photo_picker_options.dart';
 import 'package:live_photo_kit/src/media/media_bridge.dart';
+import 'package:live_photo_kit/src/media/media_asset.dart';
+import 'package:live_photo_kit/src/media/photo_edit.dart';
+import 'package:live_photo_kit/src/ui/photo_preview_screen.dart';
 import 'package:live_photo_kit/src/ui/ohos_photo_picker.dart';
 import 'package:live_photo_kit/src/ui/photo_wall_grid_marks.dart';
 
 class _Bridge extends MediaBridge {
+  @override
+  String get platform => 'ohos';
+
   @override
   PhotoPickerOptions get options => const PhotoPickerOptions(
       photoWallAlbum: true,
@@ -188,13 +195,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('1'), findsNothing);
     expect(find.text('上传（2）'), findsOneWidget);
-    // The first album photo was checked second. Its neighbor is unchecked.
+    // Directly opening the second selection must page through the same pair.
     await tester.tap(find.byKey(ValueKey(ids[0])));
     await tester.pumpAndSettle();
     expect(find.text('2/2'), findsOneWidget);
-    await tester.drag(find.byType(PageView), const Offset(-620, 0));
+    final preview =
+        tester.widget<PhotoPreviewScreen>(find.byType(PhotoPreviewScreen));
+    expect(preview.assets.map((a) => a.id), [ids[3], ids[0]]);
+    expect(preview.loadMore, isNull);
+    await tester.drag(find.byType(PageView), const Offset(620, 0));
     await tester.pumpAndSettle();
-    expect(tester.widget<AppBar>(find.byType(AppBar)).title, isNull);
+    expect(find.text('1/2'), findsOneWidget);
     await tester.tap(find.byKey(const Key('preview-selection-done')));
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const Key('album-preview')));
@@ -221,62 +232,230 @@ void main() {
     ]);
     expect(authorized.toSet(), {ids[0], ids[3]});
   });
-  testWidgets(
-      'revoked full access returns to the system photo picker on resume',
-      (tester) async {
-    const media = MethodChannel('live_photo_kit/media');
-    final messenger = tester.binding.defaultBinaryMessenger;
-    final prompts = <bool>[];
-    bool allowed = true;
-    int nativeCreates = 0;
-    messenger.setMockMethodCallHandler(media, (call) async {
-      if (call.method == 'wallAlbumPage') return [];
-      if (call.method == 'wallAlbumPermission') {
-        prompts.add(call.arguments['request'] as bool);
-        return allowed;
-      }
-      return null;
-    });
-    MethodChannel? systemPicker;
-    messenger.setMockMethodCallHandler(SystemChannels.platform_views,
-        (call) async {
-      if (call.method == 'create') {
-        nativeCreates++;
-        systemPicker = MethodChannel(
-            'live_photo_kit/photo_picker/${call.arguments['id']}');
-        messenger.setMockMethodCallHandler(
-            systemPicker!,
-            (req) async =>
-                req.method == 'getState' ? {'uris': [], 'ready': true} : null);
+
+  for (final stage in ['entry', 'grid', 'preview', 'covered']) {
+    final revoke = stage != 'entry';
+    final inPreview = stage == 'preview' || stage == 'covered';
+    testWidgets(
+        'host wall denies missing access without a system grid (stage: $stage)',
+        (tester) async {
+      const media = MethodChannel('live_photo_kit/media');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final checks = <bool>[];
+      var allowed = revoke;
+      var nativeCreates = 0;
+      messenger.setMockMethodCallHandler(media, (call) async {
+        if (call.method == 'wallAlbumPermission') {
+          checks.add(call.arguments['request'] as bool);
+          return allowed;
+        }
+        if (call.method == 'wallAlbumPage') {
+          return [
+            if (inPreview) {'id': 'sample', 'moving': false}
+          ];
+        }
+        if (call.method == 'wallAlbumThumbnail') {
+          return base64Decode(
+              'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+        }
+        if (call.method == 'wallAlbumAuthorize') return true;
+        if (call.method == 'inspect') {
+          return {'assetId': 'sample', 'format': 'still'};
+        }
+        return null;
+      });
+      messenger.setMockMethodCallHandler(SystemChannels.platform_views,
+          (call) async {
+        if (call.method == 'create') nativeCreates++;
         return 1;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(media, null);
+        messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
+      });
+      await tester
+          .pumpWidget(const MaterialApp(home: Scaffold(body: Text('照片墙'))));
+      final bridge = _Bridge();
+      final expected = expectLater(
+          bridge.pick(tester.element(find.text('照片墙')), []),
+          throwsA(isA<PlatformException>()
+              .having((e) => e.code, 'code', 'permission_denied')));
+      await tester.pumpAndSettle();
+      if (revoke) {
+        if (inPreview) {
+          await tester.tap(find.byKey(const ValueKey('sample')));
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(find.byType(PhotoPreviewScreen), findsOneWidget);
+          if (stage == 'covered') {
+            unawaited(showDialog<void>(
+              context: tester.element(find.byType(PhotoPreviewScreen)),
+              builder: (context) => AlertDialog(actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(),
+                  child: const Text('关闭对话框'),
+                )
+              ]),
+            ));
+            await tester.pump();
+            await tester.pump(const Duration(milliseconds: 300));
+          }
+        } else {
+          expect(find.text('相册中暂无照片'), findsOneWidget);
+        }
+        tester.binding
+            .handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+        allowed = false;
+        tester.binding
+            .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+        if (stage == 'covered') {
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 300));
+          expect(find.text('关闭对话框'), findsOneWidget);
+          expect(find.byType(PhotoPreviewScreen, skipOffstage: false),
+              findsNothing);
+          await tester.tap(find.text('关闭对话框'));
+        }
+        await tester.pumpAndSettle();
       }
-      if (call.method == 'resize') {
-        return {
-          'width': (call.arguments['width'] as num).round(),
-          'height': (call.arguments['height'] as num).round()
-        };
+      expect(nativeCreates, 0);
+      expect(checks, [false, if (revoke) false]);
+      expect(find.text('照片墙'), findsOneWidget);
+      await expected;
+    });
+  }
+
+  testWidgets(
+      'edited motion uses the same static status mark as the other album grids',
+      (tester) async {
+    final messenger = tester.binding.defaultBinaryMessenger;
+    const channel = MethodChannel('live_photo_kit/media');
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'wallAlbumPermission') return true;
+      if (call.method == 'wallAlbumPage') {
+        return [
+          {'id': 'motion', 'moving': true}
+        ];
       }
       return null;
     });
-    addTearDown(() {
-      messenger.setMockMethodCallHandler(media, null);
-      messenger.setMockMethodCallHandler(SystemChannels.platform_views, null);
-      if (systemPicker != null) {
-        messenger.setMockMethodCallHandler(systemPicker!, null);
-      }
-    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final edit = PhotoEditResult(
+        sourceAssetId: 'motion',
+        path: '/tmp/edited-copy.jpg',
+        width: 1,
+        height: 1,
+        bytes: 1,
+        sourceSha256: 'abc',
+        recipe: PhotoEditRecipe());
     await tester.pumpWidget(MaterialApp(
         home: OhosPhotoPickerScreen(
-            bridge: _Bridge(), initialSelection: const [], maxAssets: 3)));
+            bridge: _Bridge(),
+            initialSelection: [
+              SelectedAsset(id: 'motion', name: 'motion', edit: edit)
+            ],
+            maxAssets: 3)));
     await tester.pumpAndSettle();
-    expect(prompts, [true]);
-    expect(nativeCreates, 0);
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
-    allowed = false;
-    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await tester.pumpAndSettle();
-    expect(prompts, [true, false]);
-    expect(nativeCreates, 1);
-    expect(find.text('选择图片'), findsOneWidget);
+    expect(find.text('已编辑'), findsOneWidget);
+    expect(find.byType(PhotoWallLiveMark), findsNothing);
   });
+
+  testWidgets(
+      'a late moving photo refresh cannot start playback over a different photo',
+      (tester) async {
+    final bridge = _MotionBridge(true)..pending = Completer<MediaAsset>();
+    await tester.pumpWidget(MaterialApp(
+        home: PhotoPreviewScreen(
+      bridge: bridge,
+      assets: const [
+        SelectedAsset(id: 'motion', name: 'motion'),
+        SelectedAsset(id: 'still', name: 'still')
+      ],
+      initialInspection: Future.value(bridge.asset(false)),
+      onEdited: (_) {},
+    )));
+    await tester.pumpAndSettle();
+    expect(bridge.reads, [true]);
+    await tester.drag(find.byType(PageView), const Offset(-620, 0));
+    await tester.pumpAndSettle();
+    bridge.pending!.complete(bridge.asset(true));
+    await tester.pumpAndSettle();
+    expect(bridge.reads, [true]);
+    expect(find.byKey(const Key('motion-player')), findsNothing);
+    expect(find.text('2/2'), findsOneWidget);
+  });
+
+  testWidgets(
+      'explicit re-enable can restore an incomplete moving photo after a failed auto refresh',
+      (tester) async {
+    final bridge = _MotionBridge(false);
+    await tester.pumpWidget(MaterialApp(
+        home: PhotoPreviewScreen(
+      bridge: bridge,
+      assets: const [SelectedAsset(id: 'motion', name: 'motion')],
+      initialInspection: Future.value(bridge.asset(false)),
+      onEdited: (_) {},
+    )));
+    await tester.pumpAndSettle();
+    expect(bridge.reads, [true]);
+    final toggle = find.byKey(const Key('preview-motion-toggle'));
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(bridge.reads, [true]);
+    bridge.recovers = true;
+    await tester.tap(toggle);
+    await tester.pumpAndSettle();
+    expect(bridge.reads, [true, true]);
+    expect(find.byKey(const Key('motion-player')), findsOneWidget);
+  });
+
+  for (final recovers in [true, false]) {
+    testWidgets(
+        'incomplete moving photo is refreshed only once and requires a verified video (recovered: $recovers)',
+        (tester) async {
+      final bridge = _MotionBridge(recovers);
+      await tester.pumpWidget(MaterialApp(
+          home: PhotoPreviewScreen(
+        bridge: bridge,
+        assets: const [SelectedAsset(id: 'motion', name: 'motion')],
+        initialInspection: Future.value(bridge.asset(false)),
+        onEdited: (_) {},
+      )));
+      await tester.pumpAndSettle();
+      expect(bridge.reads, [true]);
+      expect(find.byKey(const Key('motion-player')),
+          recovers ? findsOneWidget : findsNothing);
+    });
+  }
+}
+
+class _MotionBridge extends _Bridge {
+  _MotionBridge(this.recovers);
+  bool recovers;
+  Completer<MediaAsset>? pending;
+  final reads = <bool>[];
+  MediaAsset asset(bool ready) => MediaAsset.fromMap({
+        'assetId': 'motion',
+        'platform': 'ohos',
+        'format': 'movingPhoto',
+        'status': ready ? 'verified' : 'incomplete',
+        'canPreview': ready,
+        if (ready) 'videoPath': '/verified.mp4'
+      });
+  @override
+  Future<MediaAsset> inspect(String id, {bool refresh = false}) async {
+    if (id == 'still') {
+      return MediaAsset.fromMap({'assetId': 'still', 'format': 'still'});
+    }
+    reads.add(refresh);
+    if (pending != null) return pending!.future;
+    return asset(recovers);
+  }
+
+  @override
+  Widget buildInlinePreview(MediaAsset asset,
+          {VoidCallback? onReady,
+          required ValueChanged<bool> onCompleted,
+          required ValueChanged<Object> onError}) =>
+      const SizedBox(key: Key('motion-player'));
 }

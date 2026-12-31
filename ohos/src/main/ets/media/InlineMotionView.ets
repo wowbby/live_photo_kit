@@ -80,6 +80,8 @@ class InlineMotionView extends PlatformView implements MethodCallHandler {
   private resourcesReleased: boolean = false;
   private videoPath: string;
   private player?: media.AVPlayer;
+  private playerGeneration: number = 0;
+  private surfaceId: string = '';
   private file?: fs.File;
   private recordingFd?: number;
   private creating?: Promise<void>;
@@ -105,7 +107,8 @@ class InlineMotionView extends PlatformView implements MethodCallHandler {
     this.videoUri = creationError ? '' : fileUri.getUriFromPath(videoPath);
     this.session = new InlineMotionSession((): void => this.startPlayback(),
     (): void => this.pausePlayback(),
-    (): void => { if (!this.disposed) this.channel.invokeMethod('ready', null); });
+    (): void => { if (!this.disposed) this.channel.invokeMethod('ready', null); },
+    recordingFd === undefined ? (): void => this.recoverPlayback() : undefined);
     this.channel = new MethodChannel(messenger, `live_photo_kit/inline_motion/${viewId}`);
     this.channel.setMethodCallHandler(this);
   }
@@ -118,23 +121,26 @@ class InlineMotionView extends PlatformView implements MethodCallHandler {
 
   surfaceCreated(surfaceId: string): void {
     if (this.disposed || this.creationError || this.creating || !surfaceId) return;
-    this.creating = this.createPlayer(surfaceId);
+    this.surfaceId = surfaceId;
+    this.creating = this.createPlayer();
   }
 
-  private async createPlayer(surfaceId: string): Promise<void> {
+  private async createPlayer(): Promise<void> {
+    const generation = ++this.playerGeneration;
+    const active = (): boolean => !this.disposed && generation === this.playerGeneration;
     try {
       const player = await media.createAVPlayer();
       this.player = player;
       player.on('stateChange', (state: media.AVPlayerState): void => {
         // Native release may reject before its terminal state arrives. Retain
         // ownership until this state confirms no decoder still uses the files.
-        if (state === 'released' && this.disposed) { this.releaseResources(); return; }
-        if (this.disposed) return;
+        if (state === 'released' && this.disposed && this.player === player) { this.releaseResources(); return; }
+        if (!active()) return;
         try {
         if (state === 'initialized' && !this.preparing) {
           this.preparing = true;
-          player.surfaceId = surfaceId;
-          player.prepare().catch((): void => this.failPlayback());
+          player.surfaceId = this.surfaceId;
+          player.prepare().catch((): void => { if (active()) this.failPlayback(); });
         } else if (state === 'prepared' && !this.prepared) {
           this.prepared = true;
           player.loop = this.recordingFd !== undefined;
@@ -146,26 +152,26 @@ class InlineMotionView extends PlatformView implements MethodCallHandler {
           this.session.prepared();
         } else if (state === 'completed') {
           this.wantPlay = false;
-          this.session.finish();
+          this.session.completed();
         } else if (state === 'error') this.failPlayback();
         } catch (_) { this.failPlayback(); }
       });
       player.on('startRenderFrame', (): void => {
-        if (this.disposed) return;
+        if (!active()) return;
         this.frameAvailable = true;
         if (this.wantPlay) this.session.rendered();
       });
       player.on('timeUpdate', (milliseconds: number): void => {
-        if (!this.disposed && this.wantPlay && player.state === 'playing') {
+        if (active() && this.wantPlay && player.state === 'playing') {
           this.session.update(milliseconds / 1000);
         }
       });
-      player.on('error', (): void => this.failPlayback());
+      player.on('error', (): void => { if (active()) this.failPlayback(); });
       if (this.disposed) return;
       // A dedicated FD needs no network permission and must outlive the player.
       let fd = this.recordingFd;
       if (fd === undefined) {
-        this.file = await fs.open(this.videoPath, fs.OpenMode.READ_ONLY);
+        if (!this.file) this.file = await fs.open(this.videoPath, fs.OpenMode.READ_ONLY);
         fd = this.file.fd;
       }
       if (this.disposed) return;
@@ -175,15 +181,36 @@ class InlineMotionView extends PlatformView implements MethodCallHandler {
     } catch (_) { this.failPlayback(); }
   }
 
+  private recoverPlayback(): void {
+    const player = this.player;
+    if (!player || this.disposed) { this.failPlayback(); return; }
+    // No frame reached Flutter. Keep the same surface, FD and snapshot lease,
+    // invalidate the old callbacks, then replace the decoder, never in parallel.
+    this.playerGeneration++;
+    this.playGeneration++;
+    this.wantPlay = false;
+    this.frameAvailable = false;
+    this.preparing = false;
+    this.prepared = false;
+    this.creating = this.replacePlayer(player);
+  }
+
+  private async replacePlayer(player: media.AVPlayer): Promise<void> {
+    try { await player.release(); } catch (_) { this.failPlayback(); return; }
+    this.player = undefined;
+    if (!this.disposed && this.session.awaitingFrame()) await this.createPlayer();
+  }
+
   private startPlayback(): void {
     const player = this.player;
     if (this.disposed || !player) return;
     this.wantPlay = true;
     const generation = ++this.playGeneration;
+    const owner = this.playerGeneration;
     player.play().then((): void => {
       // A background/stop event can arrive while native play is in flight.
-      if (!this.disposed && (!this.wantPlay || generation !== this.playGeneration)) this.pausePlayback();
-    }).catch((): void => this.failPlayback());
+      if (!this.disposed && owner === this.playerGeneration && !this.wantPlay) this.pausePlayback();
+    }).catch((): void => { if (generation === this.playGeneration) this.failPlayback(); });
     if (this.frameAvailable) this.session.rendered();
   }
 
@@ -191,7 +218,7 @@ class InlineMotionView extends PlatformView implements MethodCallHandler {
     this.wantPlay = false;
     this.playGeneration++;
     const player = this.player;
-    if (player?.state === 'playing') player.pause().catch(() => {});
+    if (this.prepared && player?.state === 'playing') player.pause().catch(() => {});
   }
 
   private failPlayback(): void { if (!this.disposed) this.session.failed(); }

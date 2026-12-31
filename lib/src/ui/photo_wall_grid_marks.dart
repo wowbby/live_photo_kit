@@ -159,3 +159,25 @@ class _LiveMarkPainter extends CustomPainter {
   bool shouldRepaint(_LiveMarkPainter oldDelegate) =>
       oldDelegate.enabled != enabled;
 }
+
+/// Label the displayed still copy without changing the original asset.
+class PhotoWallStaticMark extends StatelessWidget {
+  const PhotoWallStaticMark({super.key, required this.edited});
+  final bool edited;
+
+  @override
+  Widget build(BuildContext context) => Positioned(
+      left: 4,
+      bottom: 4,
+      child: IgnorePointer(
+        child: DecoratedBox(
+          decoration: BoxDecoration(
+              color: Colors.black54, borderRadius: BorderRadius.circular(3)),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            child: Text(edited ? '已编辑' : '静态',
+                style: const TextStyle(color: Colors.white, fontSize: 11)),
+          ),
+        ),
+      ));
+}
