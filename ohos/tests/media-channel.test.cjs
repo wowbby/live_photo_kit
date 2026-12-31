@@ -351,6 +351,29 @@ test('incomplete image remains editable but the next inspection retries and repl
   const partial=await s.inspect(1);assert.equal(partial.get('status'),'incomplete');assert.equal(partial.get('exportReady'),false);assert.equal(fs.existsSync(partial.get('stillPath')),true);
   s.heldWrite=undefined;const complete=await s.inspect(1);assert.equal(complete.get('status'),'verified');assert.equal(fs.existsSync(partial.get('stillPath')),false);assert.equal(s.folderCount(),1);
 });
+test('a failed pair refresh preserves only the partial cover until recovery without reporting it as a new result',async s=>{
+  s.moving.add(uri(1));s.heldWrite=()=>Promise.reject(new Error('missing video'));
+  const partial=await s.inspect(1),cover=partial.get('stillPath');
+  s.heldImageWrite=()=>Promise.reject(new Error('image temporarily unavailable'));
+  const failed=await s.inspect(1,true);
+  assert.equal(failed.get('status'),'incomplete');assert.equal(failed.has('stillPath'),false);
+  assert.equal(failed.get('exportReady'),false);assert.equal(failed.get('canPreview'),false);
+  assert.equal(fs.existsSync(cover),true);assert.equal(s.folderCount(),1);
+  s.heldImageWrite=undefined;s.heldWrite=undefined;
+  const recovered=await s.inspect(1,true);
+  assert.equal(recovered.get('status'),'verified');assert.notEqual(recovered.get('stillPath'),cover);
+  assert.equal(fs.existsSync(cover),false);assert.equal(s.folderCount(),1);
+});
+
+test('a revoked read during pair refresh removes the old partial cover and its authorization',async s=>{
+  s.moving.add(uri(1));s.heldWrite=()=>Promise.reject(new Error('missing video'));
+  const partial=await s.inspect(1);
+  s.heldImageWrite=()=>Promise.reject(Object.assign(new Error('revoked'),{code:201}));
+  await assert.rejects(s.inspect(1,true),/revoked/);
+  assert.equal(fs.existsSync(partial.get('stillPath')),false);assert.equal(s.folderCount(),0);
+  await assert.rejects(s.channel.inspect(uri(1)),/重新选择/);
+});
+
 test('permission failure clears authorization until a new system selection',async s=>{
   await s.inspect(1);s.queryFailure=true;await assert.rejects(s.inspect(1,true));s.queryFailure=false;
   await assert.rejects(s.channel.inspect(uri(1)),/重新选择/);assert.equal((await s.inspect(1)).get('exportReady'),true);

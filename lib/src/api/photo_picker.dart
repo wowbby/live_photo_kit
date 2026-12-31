@@ -443,7 +443,12 @@ Future<PhotoPickerResult> openPhotoPicker(BuildContext context,
         await validateSelection?.call(candidate.items);
         bridge.preparation.checkCancelled();
         if (uploadSelection != null) {
-          await uploadSelection(candidate.items, bridge.preparation);
+          final preparation = bridge.preparation;
+          while (preparation.pendingAlbumCheck != null) {
+            await preparation.waitForRead(preparation.pendingAlbumCheck!);
+            preparation.checkCancelled();
+          }
+          await uploadSelection(candidate.items, preparation);
         }
         await prepared?.dispose();
         bridge.preparation.checkCancelled();

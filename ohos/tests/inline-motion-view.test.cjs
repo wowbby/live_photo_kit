@@ -6,8 +6,8 @@ const flush=async()=>{for(let n=0;n<8;n++)await new Promise(resolve=>setImmediat
 function setup(options={}) {
   const channels=[],actions=[],leases=[],listeners=new Map();let finishCreate,finishRelease,finishPlay;
   const timers = new Set();
-  function startTimer(fn) { timers.add(fn); return fn; }
-  function expire() { for(const fn of [...timers]) { timers.delete(fn); fn(); } }
+  function startTimer(fn,delay) { fn.delay=delay; timers.add(fn); return fn; }
+  function expire(elapsed=Infinity) { for(const fn of [...timers]) if(fn.delay<=elapsed) { timers.delete(fn); fn(); } }
   const player={state:'idle',width:options.width ?? 1920,height:options.height ?? 1080,
     on:(name,handler)=>listeners.set(name,handler),off:name=>listeners.delete(name),
     emit(name,value){if(name==='stateChange')this.state=value;listeners.get(name)?.(value);},
@@ -209,4 +209,38 @@ test('recorded review retains the existing external startup watchdog',async()=>{
   const s=setup();s.args.set('format','video');s.args.set('recordedReview',true);
   const view=s.factory.create({},12,s.args);s.play(view);await s.prepared(view);
   assert.equal(s.timers.size,0);view.dispose();await flush();
+});
+
+test('slow preparation gets its own deadline before the first-frame timer starts',async()=>{
+  const s=setup(),view=s.factory.create({},17,s.args),result=s.play(view);
+  view.controller.onSurfaceCreated('surface-7');await flush();
+  const preparation=[...s.timers][0];
+  s.expire(4100);
+  assert.deepEqual(result,[]);assert.equal(s.actions.includes('play'),false);
+  s.player.emit('stateChange','prepared');await flush();
+  assert.equal(s.actions.filter(a=>a==='play').length,1);
+  assert.equal(s.timers.has(preparation),false);
+  assert.equal([...s.timers][0].delay,4000);
+  s.player.emit('startRenderFrame');s.player.emit('timeUpdate',740);
+  s.player.emit('stateChange','completed');
+  assert.deepEqual(result,[true]);assert.equal(s.timers.size,0);
+  view.dispose();await flush();
+});
+
+test('a first frame without further progress cannot hang, and a repeated position does not reset its timeout',async()=>{
+  for (const started of [false,true]) {
+    const s=setup(),view=s.factory.create({},18,s.args),result=s.play(view);
+    await s.prepared(view);s.player.emit('startRenderFrame');
+    const deadline=[...s.timers][0];assert.ok(deadline);
+    if(started){
+      s.player.emit('timeUpdate',500);
+      assert.ok(!s.timers.has(deadline));
+      const progressed=[...s.timers][0];
+      s.player.emit('timeUpdate',500);assert.ok(s.timers.has(progressed));
+    }
+    s.expire();s.player.emit('stateChange','completed');
+    assert.deepEqual(result,['preview_failed']);assert.equal(s.timers.size,0);
+    assert.equal(s.actions.filter(a=>a==='create').length,1);
+    view.dispose();await flush();
+  }
 });

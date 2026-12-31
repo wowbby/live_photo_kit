@@ -1,12 +1,14 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 
 import '../media/media_asset.dart';
 import '../media/media_bridge.dart';
 import '../media/photo_edit.dart';
 import '../media/photo_preparation.dart';
 import 'photo_editor_screen.dart';
+import 'picker_route_completion.dart';
 import 'photo_thumbnail.dart';
 import 'photo_wall_album_style.dart';
 import 'photo_wall_edit_dialog.dart';
@@ -36,6 +38,7 @@ class PhotoPreviewScreen extends StatefulWidget {
     this.completionLabel = '完成',
     this.autoPlayOnEntry = true,
     this.editOnEntry = false,
+    this.pickerRoutes,
     this.showResourceDetails = false,
     this.initialNotice,
     this.recordedVideoId,
@@ -68,6 +71,7 @@ class PhotoPreviewScreen extends StatefulWidget {
   final String completionLabel;
   final bool autoPlayOnEntry;
   final bool editOnEntry;
+  final PickerChildRoutes? pickerRoutes;
 
   /// Kept for callers compiled against the previous preview constructor.
   @Deprecated('Photo previews no longer present resource details.')
@@ -96,6 +100,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   static const _thumbnailWidth = 64.0;
   static const _thumbnailGap = 10.0;
   final _wallThumbnailScroll = ScrollController();
+  double? _thumbnailViewportWidth;
   late final List<SelectedAsset> _assets = [
     ...widget.assets.map((asset) => _selection[asset.id] ?? asset),
     ..._selection.values.where((selected) =>
@@ -162,7 +167,6 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
     if (widget.loadMore != null) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _loadMoreIfNeeded());
     }
-    _revealBrowsingThumbnail();
     if (widget.editOnEntry) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _edit();
@@ -372,7 +376,11 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
           _assets[_index].displaysStatic) {
         return;
       }
-      if (revalidate || refresh) {
+      // A retry can lose the image as well as the video. Keep the visible
+      // partial cover until a fresh image is available.
+      final lostCover =
+          refresh && current.stillPath == null && !current.canPreview;
+      if ((revalidate || refresh) && !lostCover) {
         _details[asset.assetId] = Future.value(current);
       }
       if (!current.canPreview) throw StateError('原始动态资源不可播放，请重新读取照片。');
@@ -381,6 +389,14 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
         _inlineGeneration = generation;
       });
     } catch (error) {
+      if (refresh &&
+          error is PlatformException &&
+          error.code == 'permission_denied' &&
+          mounted &&
+          generation == _playGeneration) {
+        // Force the normal pre-inspection authorization check on rebuild.
+        _details.remove(asset.assetId);
+      }
       _finishPlayback(generation, false, error);
     }
   }
@@ -647,7 +663,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
           ? await _inspect(selected)
           : await widget.bridge.inspect(selected.id);
       _details[selected.id] = Future.value(original);
-      if (!mounted) return;
+      if (!mounted || widget.pickerRoutes?.closed == true) return;
       if (original.isVideo) {
         setState(() => _notice = '视频可预览和选择。');
         return;
@@ -658,7 +674,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
               (widget.bridge.options.allowLivePhoto &&
                   selected.motionEnabled))) {
         final proceed = await (_photoWall
-            ? showPhotoWallEditDialog(context)
+            ? showPhotoWallEditDialog(context, routes: widget.pickerRoutes)
             : showDialog<bool>(
                 context: context,
                 builder: (context) => Theme(
@@ -677,24 +693,25 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                       ],
                     )),
               ));
-        if (!mounted || proceed != true) return;
+        if (!mounted || proceed != true || widget.pickerRoutes?.closed == true) return;
       }
-      final edit = await Navigator.of(context).push<PhotoEditResult>(
-        MaterialPageRoute(
-            builder: (_) => PhotoEditorScreen(
-                  bridge: widget.bridge,
-                  selected: selected,
-                  original: original,
-                  initialEdit: selected.edit,
-                )),
-      );
-      if (!mounted || edit == null) return;
+      final navigator = Navigator.of(context);
+      final route = MaterialPageRoute<PhotoEditResult>(
+          builder: (_) => PhotoEditorScreen(
+                bridge: widget.bridge,
+                selected: selected,
+                original: original,
+                initialEdit: selected.edit,
+              ));
+      final edit = await (widget.pickerRoutes?.push(navigator, route) ??
+          navigator.push(route));
+      if (!mounted || edit == null || widget.pickerRoutes?.closed == true) return;
       if (edit.sourceAssetId != selected.id) {
         throw StateError('编辑副本与原照片不匹配，请重新编辑。');
       }
       if (_photoWall) {
         await PhotoThumbnail.precachePreviewCover(context, edit.path);
-        if (!mounted) return;
+        if (!mounted || widget.pickerRoutes?.closed == true) return;
       }
       final sourceIndex =
           _assets.indexWhere((asset) => asset.id == selected.id);
@@ -773,11 +790,17 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       final end = start + _thumbnailWidth;
       final position = _wallThumbnailScroll.position;
       final edge = position.pixels + position.viewportDimension;
-      if (start >= position.pixels && end <= edge) return;
-      final target = start < position.pixels
-          ? start - _thumbnailInset
-          : end + _thumbnailInset - position.viewportDimension;
-      _wallThumbnailScroll.jumpTo(
+      var target = position.pixels;
+      if (start < position.pixels) {
+        target = start - _thumbnailInset;
+      } else if (end > edge) {
+        target = end + _thumbnailInset - position.viewportDimension;
+      } else if (!position.isScrollingNotifier.value) {
+        return;
+      }
+      // A page change supersedes any earlier fling, even if the slot is
+      // visible at this instant. Normal strip browsing never enters here.
+      position.jumpTo(
           target.clamp(position.minScrollExtent, position.maxScrollExtent));
     });
   }
@@ -1267,17 +1290,48 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
     );
   }
 
+  Widget _thumbnailList({
+    required int itemCount,
+    required IndexedWidgetBuilder itemBuilder,
+  }) {
+    if (!_photoWall) {
+      return ListView.separated(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(
+            horizontal: _thumbnailInset, vertical: 8),
+        itemCount: itemCount,
+        separatorBuilder: (_, __) => const SizedBox(width: _thumbnailGap),
+        itemBuilder: itemBuilder,
+      );
+    }
+    return LayoutBuilder(builder: (context, bounds) {
+      if (_thumbnailViewportWidth != bounds.maxWidth) {
+        _thumbnailViewportWidth = bounds.maxWidth;
+        _revealBrowsingThumbnail();
+      }
+      // Fixed slots give an exact scroll extent before the last tile is built.
+      // Split each gap across its neighbours, keeping both edge insets intact.
+      return ListView.builder(
+        controller: _wallThumbnailScroll,
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(
+            horizontal: _thumbnailInset - _thumbnailGap / 2, vertical: 8),
+        itemExtent: _thumbnailWidth + _thumbnailGap,
+        itemCount: itemCount,
+        itemBuilder: (context, index) => Padding(
+          padding: const EdgeInsets.symmetric(horizontal: _thumbnailGap / 2),
+          child: itemBuilder(context, index),
+        ),
+      );
+    });
+  }
+
   Widget _thumbnailStrip(SelectedAsset current, List<SelectedAsset> thumbnails,
       List<SelectedAsset> selection) {
     return SizedBox(
         height: 80,
-        child: ListView.separated(
-          controller: _photoWall ? _wallThumbnailScroll : null,
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.symmetric(
-              horizontal: _thumbnailInset, vertical: 8),
+        child: _thumbnailList(
           itemCount: thumbnails.length,
-          separatorBuilder: (_, __) => const SizedBox(width: _thumbnailGap),
           itemBuilder: (context, index) {
             final item = thumbnails[index];
             final rank = _photoWall

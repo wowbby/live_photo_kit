@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -13,6 +14,7 @@ import '../media/photo_edit.dart';
 import '../media/photo_editor_service.dart';
 import 'media_style.dart';
 import 'photo_wall_crop_controls.dart';
+import 'picker_route_completion.dart';
 
 part 'camera_editor_controls.dart';
 
@@ -68,6 +70,11 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
   int _labelSequence = 0;
 
   bool get _photoWall => widget.bridge.options.photoWallAlbum;
+  late final _dialogs = _photoWall &&
+          widget.bridge.options.embeddedInHostRoute &&
+          widget.bridge.platform == 'ohos'
+      ? PickerChildRoutes()
+      : null;
   bool get _camera => widget.onCaptureUse != null;
   PhotoEditorOptions? get _config =>
       _photoWall || !widget.bridge.options.allowEditing
@@ -101,6 +108,10 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
 
   @override
   void dispose() {
+    // A revoked album can remove this route while text input is still open.
+    // Remove only its own dialog after Navigator has finished disposal.
+    final dialogs = _dialogs;
+    if (dialogs != null) scheduleMicrotask(dialogs.close);
     _gridOpacity.dispose();
     _image?.dispose();
     super.dispose();
@@ -203,7 +214,10 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
       final result = bridge.preparation.isUploading
           ? await bridge.withRetainedResources(original, render)
           : await render();
-      if (!mounted) return;
+      if (!mounted ||
+          (_dialogs != null && ModalRoute.of(context)?.isActive != true)) {
+        return;
+      }
       if (_camera) {
         try {
           await widget.onCaptureUse!(widget.selected.withEdit(result));
@@ -449,8 +463,9 @@ class _PhotoEditorScreenState extends State<PhotoEditorScreen>
   Future<void> _addText({EditLabel? existing}) async {
     setState(() => _tool = _Tool.text);
     final controller = TextEditingController(text: existing?.text ?? '');
-    final text = await showDialog<String>(
+    final text = await showPickerDialog<String>(
       context: context,
+      routes: _dialogs,
       builder: (context) => Theme(
           data: MediaStyle.theme,
           child: AlertDialog(

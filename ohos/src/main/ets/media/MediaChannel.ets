@@ -449,7 +449,12 @@ export class MediaChannel implements MethodCallHandler {
       this.cache.set(uri, cached);
       return cached.answer;
     }
-    this.removeCached(uri);
+    // A preview retry must not delete its only readable cover before there
+    // is a replacement. An incomplete snapshot is never eligible for export
+    // or native cache hits. Still return the fresh answer even when empty.
+    const keepCover = refresh && allowLivePhoto && cached && cached.answer.get('format') === 'movingPhoto' &&
+      cached.answer.get('status') === 'incomplete' && this.cacheValid(cached);
+    if (!keepCover) this.removeCached(uri);
     // requestContent cannot be cancelled. Bound outstanding writers even after their callers time out.
     if (this.preparationSlots >= 4) throw new Error('系统仍在结束之前的资源读取，请稍后重试。');
     const preparation = new PreparationLease();
@@ -459,7 +464,10 @@ export class MediaChannel implements MethodCallHandler {
       return await this.readInspection(uri, preparation, allowLivePhoto);
     } catch (error) {
       const failure = error as BusinessError;
-      if (failure.code === 201 || failure.code === 13900012) this.selected.delete(uri);
+      if (failure.code === 201 || failure.code === 13900012) {
+        this.selected.delete(uri);
+        this.removeCached(uri);
+      } else if (!this.canRead(uri)) this.removeCached(uri);
       throw error as Error;
     } finally {
       this.inspecting.delete(uri);
@@ -657,6 +665,7 @@ export class MediaChannel implements MethodCallHandler {
       throw new LocalImportError('cache_full', '照片原始资源超过 256 MiB 缓存上限，请选择较小的照片。');
     }
     if (this.cacheValid(entry)) {
+      this.removeCached(uri);
       this.cache.set(uri, entry);
       if (!this.trimCache() || this.cache.get(uri) !== entry) {
         this.removeCached(uri);

@@ -5,6 +5,11 @@ import 'package:flutter/foundation.dart';
 /// Per-picker progress shared by the grid, camera review and editable preview.
 class PhotoPreparation extends ChangeNotifier {
   Completer<void>? _cancelled;
+
+  // Owned by the gallery visit. A resume check can start before confirmation
+  // or while the user is finishing a crop, and outlive a cancelled attempt.
+  Future<void>? pendingAlbumCheck;
+
   int current = 0;
   int total = 0;
   bool isCancelled = false;

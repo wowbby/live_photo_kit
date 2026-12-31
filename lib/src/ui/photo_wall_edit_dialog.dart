@@ -1,7 +1,12 @@
 import 'package:flutter/material.dart';
 
+import 'picker_route_completion.dart';
+
 /// Uses the photo-wall host's two-action confirmation appearance.
-Future<bool?> showPhotoWallEditDialog(BuildContext context) => showDialog<bool>(
+Future<bool?> showPhotoWallEditDialog(BuildContext context,
+        {PickerChildRoutes? routes}) =>
+    showPickerDialog<bool>(
+      routes: routes,
       context: context,
       useRootNavigator: false,
       barrierColor: const Color(0x99000000),

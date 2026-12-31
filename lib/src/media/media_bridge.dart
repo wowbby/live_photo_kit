@@ -861,6 +861,9 @@ class MediaBridge {
     final cacheKey = (id, options.allowLivePhoto);
     final key = (id, maxVideoBytes, cacheKey.$2);
     final pending = _pendingInspections[key];
+    final previous = refresh && platform == 'ohos' && options.photoWallAlbum
+        ? _inspections[cacheKey]
+        : null;
     if (refresh) {
       final refreshing = _refreshInspections[key];
       if (refreshing != null) return refreshing;
@@ -926,7 +929,19 @@ class MediaBridge {
           // A foreground continuation can run before the background observer.
           // Keep speculative incomplete results out of the cache from the start
           // so that continuation's ordinary retry cannot see a poisoned entry.
-          _inspections[cacheKey] = media;
+          // OHOS keeps the previous partial image while retrying a moving
+          // photo. Preserve it for ordinary preview reads only. The caller
+          // that requested a refresh (including submission) gets fresh data.
+          final keepCover = previous != null &&
+              previous.assetId == id &&
+              previous.format == 'movingPhoto' &&
+              previous.status == 'incomplete' &&
+              previous.stillPath != null &&
+              media.assetId == id &&
+              media.format == 'movingPhoto' &&
+              media.status == 'incomplete' &&
+              media.stillPath == null;
+          _inspections[cacheKey] = keepCover ? previous : media;
           // Native caches are bounded too. Do not retain every inspected URI
           // for the entire lifetime of the demo.
           if (_inspections.length > 32) {

@@ -74,7 +74,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
   bool _completing = false;
   bool _capturing = false;
   final _completion = PickerRouteCompletion<List<SelectedAsset>?>();
-  Route<List<SelectedAsset>>? _previewRoute;
+  final _children = PickerChildRoutes();
   bool _closing = false;
   bool _inNativePreview = false;
   String _albumName = '最近项目';
@@ -108,41 +108,71 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
       widget.selectionRequestId == null;
   PhotoMediaMode get _mode => widget.bridge.options.albumMode;
   bool? _directWall;
-  bool _checkingAccess = false;
+  Future<void>? _accessCheck;
+  bool _checkAgain = false;
   String _wallAlbumId = '';
   Future<void> _wallSelections = Future.value();
   int _pendingSelections = 0;
 
   Future<void> _checkWallAccess({bool request = false}) async {
-    if (_checkingAccess || !(_isWallAlbum || _localGrid) || _closing) return;
-    _checkingAccess = true;
-    bool granted = false;
-    try {
-      granted = await ohosWallChannel.invokeMethod<bool>(
-              'wallAlbumPermission', {'request': request}) ??
-          false;
-    } on PlatformException {
-      // Limited gallery access still works through the system picker.
-    } on MissingPluginException {
-      // Older hosts can keep using their embedded picker.
-    } finally {
-      _checkingAccess = false;
+    if (!mounted || _closing || !(_isWallAlbum || _localGrid)) return;
+    if (_accessCheck != null) {
+      // A second resume can invalidate an earlier, still pending grant.
+      if (_hostWall) _checkAgain = true;
+      return;
     }
+    final check = _readWallAccess(request);
+    _accessCheck = check;
+    if (_hostWall) widget.bridge.preparation.pendingAlbumCheck = check;
+    try {
+      await check;
+    } finally {
+      _clearAccessCheck();
+    }
+  }
+
+  void _clearAccessCheck() {
+    if (_accessCheck == null) return;
+    final preparation = widget.bridge.preparation;
+    if (identical(preparation.pendingAlbumCheck, _accessCheck)) {
+      preparation.pendingAlbumCheck = null;
+    }
+    _accessCheck = null;
+  }
+
+  Future<void> _readWallAccess(bool request) async {
+    bool granted;
+    do {
+      _checkAgain = false;
+      granted = false;
+      try {
+        final status = ohosWallChannel
+            .invokeMethod<bool>('wallAlbumPermission', {'request': request});
+        // Bound only the host's silent check, never a user-facing prompt.
+        final result = _hostWall
+            ? await status.timeout(const Duration(seconds: 10),
+                onTimeout: () => false)
+            : await status;
+        granted = result == true;
+      } on PlatformException {
+        // Limited gallery access still works through the system picker.
+      } on MissingPluginException {
+        // Older hosts can keep using their embedded picker.
+      }
+    } while (_checkAgain && granted && mounted && !_closing);
     if (!mounted || _closing || _directWall == granted) return;
     if (_hostWall && !granted) {
-      if (_directWall == true) _closeWallLibrary();
       _markClosing();
+      // Confirmation can be awaiting a crop or upload while the grid is
+      // covered. Cancel it now, before any route completion can resume work.
+      widget.bridge.preparation.cancel();
+      if (_directWall == true) _closeWallLibrary();
       setState(() {
         _directWall = null;
         _ready = false;
       });
       widget.onWallAccessDenied?.call();
-      // Remove only our preview, even beneath a dialog. The album will
-      // complete once it becomes current without popping someone else's route.
-      final preview = _previewRoute;
-      if (preview != null && preview.isActive) {
-        Navigator.of(context).removeRoute(preview);
-      }
+      _children.close();
       _completion.finish(ModalRoute.of(context)!, null);
       return;
     }
@@ -228,19 +258,29 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
         '': '最近项目',
         for (final a in albums) a['id'] as String: a['name'] as String,
       };
-      final next = await showModalBottomSheet<String>(
-          context: context,
-          backgroundColor: Colors.white,
-          builder: (sheet) => SafeArea(
-                  child: ListView(shrinkWrap: true, children: [
-                for (final entry in available.entries)
-                  ListTile(
-                      title: Text(entry.value,
-                          style: const TextStyle(color: Colors.black87)),
-                      selected: entry.key == _wallAlbumId,
-                      onTap: () => Navigator.pop(sheet, entry.key)),
-              ])));
-      if (mounted && next != null) {
+      final navigator = Navigator.of(context);
+      final labels = MaterialLocalizations.of(context);
+      final next = await _children.push(
+          navigator,
+          ModalBottomSheetRoute<String>(
+              capturedThemes:
+                  InheritedTheme.capture(from: context, to: navigator.context),
+              isScrollControlled: false,
+              barrierLabel: labels.scrimLabel,
+              barrierOnTapHint: labels.scrimOnTapHint(labels.bottomSheetLabel),
+              modalBarrierColor:
+                  Theme.of(context).bottomSheetTheme.modalBarrierColor,
+              backgroundColor: Colors.white,
+              builder: (sheet) => SafeArea(
+                      child: ListView(shrinkWrap: true, children: [
+                    for (final entry in available.entries)
+                      ListTile(
+                          title: Text(entry.value,
+                              style: const TextStyle(color: Colors.black87)),
+                          selected: entry.key == _wallAlbumId,
+                          onTap: () => Navigator.pop(sheet, entry.key)),
+                  ]))));
+      if (mounted && !_closing && next != null) {
         setState(() {
           _wallAlbumId = next;
           _albumName = available[next]!;
@@ -417,6 +457,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
 
   @override
   void dispose() {
+    _clearAccessCheck();
     if (_directWall == true) _closeWallLibrary();
     widget.bridge.preloadSelection(const []);
     widget.bridge.preparation.removeListener(_preparationChanged);
@@ -759,6 +800,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
       if (!mounted || _closing || !_foreground) return;
       Widget preview(BuildContext previewContext) => PhotoPreviewScreen(
             bridge: widget.bridge,
+            pickerRoutes: _hostWall ? _children : null,
             completionLabel: _isWallAlbum ? '完成' : widget.completionLabel,
             assets: candidates,
             initialIndex: index < 0 ? 0 : index,
@@ -799,9 +841,7 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
               reverseTransitionDuration: Duration.zero,
               pageBuilder: (context, _, __) => preview(context))
           : MaterialPageRoute<List<SelectedAsset>>(builder: preview);
-      _previewRoute = route;
-      final result = await Future.any(
-          [Navigator.of(context).push(route), route.completed]);
+      final result = await _children.push(Navigator.of(context), route);
       if (!mounted || _closing) return;
       if (result != null) {
         _markClosing();
@@ -814,7 +854,6 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
     } catch (error) {
       _showError(error);
     } finally {
-      _previewRoute = null;
       if (mounted && !_closing) {
         setState(() {
           _warmingPreview = false;
