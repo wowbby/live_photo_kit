@@ -216,6 +216,9 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
     }
   }
 
+  bool get _wallSelectionFull =>
+      _isWallAlbum && _ids.length >= widget.maxAssets;
+
   void _toggleWall(String id) {
     if (!_ready || _closing || _viewing || _completing || _directWall != true) {
       return;
@@ -228,6 +231,8 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
             _setSelection(_ids.where((v) => v != id).toList());
             return;
           }
+          // Check again after any earlier taps waiting for native access.
+          if (_wallSelectionFull) return;
           if (_ids.length >= widget.maxAssets && widget.maxAssets != 1) {
             setState(() => _notice = '最多选择 ${widget.maxAssets} 张照片。');
             return;
@@ -1111,6 +1116,8 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
             ),
             body: SafeArea(
               top: false,
+              // The wall bar paints behind the gesture inset, not its buttons.
+              bottom: !wallGrid,
               child: Column(children: [
                 Expanded(
                   child: (wallAlbum || _localGrid) && _directWall == null
@@ -1125,12 +1132,15 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                                   ? MediaStyle.accent
                                   : PhotoWallAlbumStyle.accent,
                               selectedIds: _ids,
+                              selectionFull: _wallSelectionFull,
                               allowLivePhoto:
                                   widget.bridge.options.allowLivePhoto,
                               assetFor: _asset,
                               onSelect: _toggleWall,
                               onPreview: (id, ids) {
-                                if (_pendingSelections == 0) {
+                                if (_pendingSelections == 0 &&
+                                    (!_wallSelectionFull ||
+                                        _ids.contains(id))) {
                                   _preview(
                                       focusId: id,
                                       albumCandidates:
@@ -1249,10 +1259,16 @@ class _OhosPhotoPickerScreenState extends State<OhosPhotoPickerScreen>
                         style: TextStyle(color: Colors.white70, fontSize: 12)),
                   ),
                 if (wallGrid)
-                  PhotoWallAlbumBar(
-                    count: _ids.length,
-                    onPreview: enabled ? _previewSelected : null,
-                    onUpload: enabled ? _complete : null,
+                  ColoredBox(
+                    color: Colors.white,
+                    child: SafeArea(
+                      top: false,
+                      child: PhotoWallAlbumBar(
+                        count: _ids.length,
+                        onPreview: enabled ? _previewSelected : null,
+                        onUpload: enabled ? _complete : null,
+                      ),
+                    ),
                   )
                 else if (!_choosingAlbum)
                   if (_completing && !widget.bridge.preparation.isUploading)

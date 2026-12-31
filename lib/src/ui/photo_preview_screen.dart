@@ -150,6 +150,12 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
       widget.onComplete != null || widget.onConfirmed != null;
   bool get _allowsSelection => widget.onSelectionChanged != null || _canSubmit;
 
+  // Retained unchecked slots become interactive again as soon as space opens.
+  bool _wallSelectionBlocked(SelectedAsset asset) =>
+      _photoWall &&
+      _selection.length >= widget.maxSelection &&
+      !_selection.containsKey(asset.id);
+
   bool get _quickConfirm =>
       _selection.isEmpty &&
       !_selectionWasChanged &&
@@ -509,6 +515,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   Future<void> _toggleSelection() async {
     if (_navigating || _selectionCheck != null || !_allowsSelection) return;
     final asset = _assets[_index];
+    if (_wallSelectionBlocked(asset)) return;
     if (!_selection.containsKey(asset.id) &&
         _selection.length >= widget.maxSelection &&
         widget.maxSelection != 1) {
@@ -768,7 +775,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
   }
 
   void _showSelected(SelectedAsset asset) {
-    if (_navigating) return;
+    if (_navigating || _wallSelectionBlocked(asset)) return;
     _stopPlayback();
     final index = _assets.indexWhere((item) => item.id == asset.id);
     if (index >= 0) _pages.jumpToPage(index);
@@ -882,7 +889,9 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                         ? (selected.isKnownVideo ? '取消选择视频' : '取消选择这张照片')
                         : (selected.isKnownVideo ? '选择视频' : '选择这张照片'),
                     isSelected: selectedIndex >= 0,
-                    onPressed: busy || _selectionCheck != null
+                    onPressed: busy ||
+                            _selectionCheck != null ||
+                            _wallSelectionBlocked(selected)
                         ? null
                         : _toggleSelection,
                     icon: _photoWall
@@ -1334,6 +1343,7 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
           itemCount: thumbnails.length,
           itemBuilder: (context, index) {
             final item = thumbnails[index];
+            final disabled = _navigating || _wallSelectionBlocked(item);
             final rank = _photoWall
                 ? selection.indexWhere((asset) => asset.id == item.id)
                 : index;
@@ -1342,9 +1352,10 @@ class _PhotoPreviewScreenState extends State<PhotoPreviewScreen>
                   ? '未选择，${item.name}'
                   : '已选第 ${rank + 1} 张，${item.name}',
               button: true,
+              enabled: _photoWall ? !disabled : null,
               child: InkWell(
                 key: ValueKey('preview-thumbnail-${item.id}'),
-                onTap: _navigating ? null : () => _showSelected(item),
+                onTap: disabled ? null : () => _showSelected(item),
                 child: Container(
                   width: _thumbnailWidth,
                   clipBehavior: Clip.antiAlias,

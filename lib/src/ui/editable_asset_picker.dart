@@ -264,6 +264,12 @@ class EditableAssetPickerDelegate
     return entities;
   }
 
+  bool _wallLimitBlocks(AssetEntity asset) =>
+      _photoWall &&
+      provider.selectedAssets.length + _capturedSelected.length >=
+          provider.maxAssets &&
+      !provider.selectedAssets.contains(asset);
+
   @override
   Future<void> viewAsset(
           BuildContext context, int? index, AssetEntity currentAsset) =>
@@ -280,6 +286,7 @@ class EditableAssetPickerDelegate
   Future<void> _openAsset(
       BuildContext context, int? index, AssetEntity currentAsset,
       {bool editOnEntry = false}) {
+    if (_wallLimitBlocks(currentAsset)) return Future.value();
     // Tapping a checked photo follows the same order as the Preview button.
     // Keep album paging available when browsing from an unchecked photo.
     final selectedOnly = index == null ||
@@ -858,7 +865,7 @@ class EditableAssetPickerDelegate
 
   @override
   Widget itemBannedIndicator(BuildContext context, AssetEntity asset) =>
-      provider.maxAssets == 1
+      _photoWall || provider.maxAssets == 1
           ? const SizedBox.shrink()
           : IgnorePointer(child: super.itemBannedIndicator(context, asset));
 
@@ -936,31 +943,45 @@ class EditableAssetPickerDelegate
       valueListenable: isSwitchingPath,
       builder: (context, switching, _) => AnimatedBuilder(
         animation: provider,
-        builder: (context, _) => Semantics(
-          key: ValueKey('${asset.id}-semantics'),
-          container: true,
-          explicitChildNodes: true,
-          image: true,
-          hidden: switching,
-          selected: provider.selectedAssets.contains(asset),
-          label:
-              '${asset.type == AssetType.video ? '视频' : '照片'} ${assetGridItemSemanticIndex(index, specialItemsFinalized)}，${assetFor(asset).name}',
-          onTapHint: asset.type == AssetType.video ? '预览视频' : '预览照片',
-          onTap: () => viewAsset(context, index, asset),
-          child: _albumCell(asset, child),
-        ),
+        builder: (context, _) {
+          final cell = Semantics(
+            key: ValueKey('${asset.id}-semantics'),
+            container: true,
+            explicitChildNodes: true,
+            image: true,
+            hidden: switching,
+            selected: provider.selectedAssets.contains(asset),
+            label:
+                '${asset.type == AssetType.video ? '视频' : '照片'} ${assetGridItemSemanticIndex(index, specialItemsFinalized)}，${assetFor(asset).name}',
+            onTapHint: asset.type == AssetType.video ? '预览视频' : '预览照片',
+            onTap: () => viewAsset(context, index, asset),
+            child: assetFor(asset).displaysStatic
+                ? child
+                : groupAlbumCell(asset, child),
+          );
+          return _albumCell(asset, cell);
+        },
       ),
     );
   }
 
   Widget _albumCell(AssetEntity asset, Widget child) {
-    final cell =
-        assetFor(asset).displaysStatic ? child : groupAlbumCell(asset, child);
-    return _wallGrid
-        ? ClipRRect(
-            borderRadius: BorderRadius.circular(PhotoWallAlbumStyle.tileRadius),
-            child: ColoredBox(color: thumbnailPlaceholderColor, child: cell))
-        : cell;
+    if (!_wallGrid) return child;
+    if (_photoWall) {
+      final disabled = _wallLimitBlocks(asset);
+      // The picker starts range selection above the grid. Consume only these
+      // gestures on disabled tiles, leaving vertical scrolling available.
+      child = GestureDetector(
+        excludeFromSemantics: true,
+        onLongPress: disabled ? () {} : null,
+        onHorizontalDragStart: disabled ? (_) {} : null,
+        child: PhotoWallGridTile(disabled: disabled, child: child),
+      );
+    }
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(PhotoWallAlbumStyle.tileRadius),
+      child: ColoredBox(color: thumbnailPlaceholderColor, child: child),
+    );
   }
 
   Future<void>? _validateSelection(SelectedAsset asset,
@@ -994,6 +1015,8 @@ class EditableAssetPickerDelegate
   Future<void> selectAsset(
       BuildContext context, AssetEntity asset, int index, bool selected) async {
     if (_viewing || _capturing || _completing || _checkingVideo) return;
+    // The outer grid's drag callbacks and already-started taps bypass hit testing.
+    if (_wallLimitBlocks(asset)) return;
     _error = null;
     if (!selected &&
         provider.maxAssets != 1 &&

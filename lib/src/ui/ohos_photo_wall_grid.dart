@@ -42,6 +42,7 @@ class OhosPhotoWallGrid extends StatefulWidget {
     this.dark = false,
     this.selectedColor = PhotoWallAlbumStyle.accent,
     required this.selectedIds,
+    required this.selectionFull,
     required this.assetFor,
     required this.allowLivePhoto,
     required this.onSelect,
@@ -53,6 +54,7 @@ class OhosPhotoWallGrid extends StatefulWidget {
   final bool dark;
   final Color selectedColor;
   final List<String> selectedIds;
+  final bool selectionFull;
   final SelectedAsset Function(String) assetFor;
   final bool allowLivePhoto;
   final ValueChanged<String> onSelect;
@@ -166,44 +168,50 @@ class _OhosPhotoWallGridState extends State<OhosPhotoWallGrid> {
               final pixels = (edge * MediaQuery.devicePixelRatioOf(context))
                   .ceil()
                   .clamp(32, 512);
+              final content = Stack(fit: StackFit.expand, children: [
+                GestureDetector(
+                    onTap: () => widget.onPreview(
+                        photo.id, _photos.map((p) => p.id).toList()),
+                    child: Semantics(
+                        image: true,
+                        label: '预览$kind',
+                        child: asset.displayedCopy != null
+                            ? PhotoThumbnail(selected: asset)
+                            : _Thumbnail(
+                                key: ValueKey((photo.id, pixels)),
+                                id: photo.id,
+                                mode: widget.mode,
+                                size: pixels,
+                                onAccessError: widget.onAccessError))),
+                if (photo.videoSeconds != null)
+                  AlbumVideoDuration(seconds: photo.videoSeconds!)
+                else if (!widget.dark && asset.displaysStatic)
+                  PhotoWallStaticMark(edited: asset.edit != null)
+                else if (photo.moving &&
+                    widget.allowLivePhoto &&
+                    !asset.displaysStatic)
+                  const PhotoWallLiveMark(),
+                Positioned(
+                    right: 0,
+                    bottom: 0,
+                    child: PhotoWallSelectionMark(
+                        key: ValueKey('album-select-${photo.id}'),
+                        selected: selected,
+                        selectedColor: widget.selectedColor,
+                        semanticLabel: selected ? '取消选择$kind' : '选择$kind',
+                        targetSize: (edge * .65).clamp(0.0, 48.0),
+                        onTap: () => widget.onSelect(photo.id))),
+              ]);
               return ClipRRect(
                 key: ValueKey(photo.id),
                 borderRadius:
                     BorderRadius.circular(PhotoWallAlbumStyle.tileRadius),
-                child: Stack(fit: StackFit.expand, children: [
-                  GestureDetector(
-                      onTap: () => widget.onPreview(
-                          photo.id, _photos.map((p) => p.id).toList()),
-                      child: Semantics(
-                          image: true,
-                          label: '预览$kind',
-                          child: asset.displayedCopy != null
-                              ? PhotoThumbnail(selected: asset)
-                              : _Thumbnail(
-                                  key: ValueKey((photo.id, pixels)),
-                                  id: photo.id,
-                                  mode: widget.mode,
-                                  size: pixels,
-                                  onAccessError: widget.onAccessError))),
-                  if (photo.videoSeconds != null)
-                    AlbumVideoDuration(seconds: photo.videoSeconds!)
-                  else if (!widget.dark && asset.displaysStatic)
-                    PhotoWallStaticMark(edited: asset.edit != null)
-                  else if (photo.moving &&
-                      widget.allowLivePhoto &&
-                      !asset.displaysStatic)
-                    const PhotoWallLiveMark(),
-                  Positioned(
-                      right: 0,
-                      bottom: 0,
-                      child: PhotoWallSelectionMark(
-                          key: ValueKey('album-select-${photo.id}'),
-                          selected: selected,
-                          selectedColor: widget.selectedColor,
-                          semanticLabel: selected ? '取消选择$kind' : '选择$kind',
-                          targetSize: (edge * .65).clamp(0.0, 48.0),
-                          onTap: () => widget.onSelect(photo.id))),
-                ]),
+                child: widget.dark
+                    ? content
+                    : PhotoWallGridTile(
+                        disabled: widget.selectionFull && !selected,
+                        child: content,
+                      ),
               );
             },
           ),

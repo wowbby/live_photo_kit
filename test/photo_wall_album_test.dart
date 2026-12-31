@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -262,6 +263,111 @@ void main() {
   },
       variant: const TargetPlatformVariant(
           {TargetPlatform.android, TargetPlatform.iOS}));
+
+  for (final limit in [1, 2]) {
+    testWidgets(
+        'full photo wall blocks unchecked cells until deselection ($limit)',
+        (tester) async {
+      tester.view.devicePixelRatio = 2;
+      tester.view.physicalSize = const Size(750, 1624);
+      addTearDown(tester.view.reset);
+      final library = _PhotoLibrary();
+      final messenger = tester.binding.defaultBinaryMessenger;
+      const gallery = MethodChannel('com.fluttercandies/photo_manager');
+      const media = MethodChannel('live_photo_kit/media');
+      messenger.setMockMethodCallHandler(gallery, library.call);
+      messenger.setMockMethodCallHandler(
+          media,
+          (call) async => call.method == 'readLocalAlbumGridThumbnail'
+              ? await library.call(const MethodCall('getThumb'))
+              : null);
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(gallery, null);
+        messenger.setMockMethodCallHandler(media, null);
+      });
+      await tester.pumpWidget(const MaterialApp(home: Scaffold()));
+      final context = tester.element(find.byType(Scaffold));
+      final bridge = _Bridge();
+      final result = bridge.withEditDirectory(Directory.systemTemp,
+          () => bridge.pick(context, const [], maxAssets: limit),
+          options: const PhotoPickerOptions(
+              photoWallAlbum: true, embeddedInHostRoute: true));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 1));
+      await tester.pumpAndSettle();
+
+      Finder cell(int index) => find.byKey(ValueKey(library.id(index)));
+      Finder check(int index) =>
+          find.byKey(ValueKey('album-select-${library.id(index)}'));
+      Finder tile(int index) => find.ancestor(
+          of: cell(index), matching: find.byType(PhotoWallGridTile));
+      bool selected(int index) =>
+          tester.widget<PhotoWallSelectionMark>(check(index)).selected;
+      for (var i = 0; i < limit; i++) {
+        await tester.tap(check(i));
+        if (i == limit - 1) {
+          // A second tap can reach the old controls before the next frame.
+          await tester.tap(check(3));
+          await tester.tap(cell(3));
+        }
+        await tester.pumpAndSettle();
+      }
+      expect(find.byType(PageView), findsNothing);
+      expect(selected(0), isTrue);
+      final other = tester.getCenter(cell(3));
+      final corner = tester.getCenter(check(3));
+      await tester.tapAt(other);
+      await tester.pumpAndSettle();
+      expect(find.byType(PageView), findsNothing);
+      await tester.tapAt(corner);
+      // The parent picker also recognizes a drag across multiple items.
+      final gesture = await tester.startGesture(other);
+      await tester.pump(const Duration(seconds: 1));
+      await gesture.moveTo(tester.getCenter(cell(0)));
+      await tester.pump();
+      await gesture.moveTo(other);
+      await gesture.up();
+      await tester.pumpAndSettle();
+      final start = tester.getCenter(cell(2));
+      final horizontal = await tester.startGesture(start);
+      await horizontal.moveBy(const Offset(-30, 0));
+      await horizontal.moveTo(tester.getCenter(cell(0)));
+      await horizontal.moveTo(start);
+      await horizontal.up();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('最多选择'), findsNothing);
+      expect(find.text('上传（$limit）'), findsOneWidget);
+      expect(selected(3), isFalse);
+      expect(tester.widget<PhotoWallGridTile>(tile(3)).disabled, isTrue);
+      final semantic = tester.getSemantics(tile(3)).getSemanticsData();
+      expect(semantic.hasAction(ui.SemanticsAction.tap), isFalse);
+      expect(semantic.hasAction(ui.SemanticsAction.longPress), isFalse);
+      expect(tester.widget<PhotoWallGridTile>(tile(0)).disabled, isFalse);
+      await tester.tap(cell(0));
+      await tester.pumpAndSettle();
+      expect(find.byType(PageView), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(check(0));
+      await tester.pumpAndSettle();
+      expect(tester.widget<PhotoWallGridTile>(tile(3)).disabled, isFalse);
+      await tester.tap(cell(3));
+      await tester.pumpAndSettle();
+      expect(find.byType(PageView), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.tap(check(3));
+      await tester.pumpAndSettle();
+      expect(selected(3), isTrue);
+      expect(selected(0), isFalse);
+      await tester.tap(find.byKey(const Key('album-confirm')));
+      await tester.pumpAndSettle();
+      expect((await result)!.map((a) => a.id),
+          [if (limit > 1) library.id(1), library.id(3)]);
+    },
+        variant: const TargetPlatformVariant(
+            {TargetPlatform.android, TargetPlatform.iOS}));
+  }
 
   testWidgets('ESS photo album shows three columns and submits in tap order',
       (tester) async {

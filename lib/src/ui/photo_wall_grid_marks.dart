@@ -4,6 +4,40 @@ import 'package:flutter/material.dart';
 
 import 'photo_wall_album_style.dart';
 
+/// Keep the thumbnail mounted while blocking both preview and selection.
+/// The surrounding scroll view must still receive drag gestures.
+class PhotoWallGridTile extends StatelessWidget {
+  const PhotoWallGridTile({
+    super.key,
+    required this.disabled,
+    required this.child,
+  });
+
+  final bool disabled;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => Semantics(
+        container: disabled,
+        excludeSemantics: disabled,
+        enabled: disabled ? false : null,
+        label: disabled ? '已达到选择上限' : null,
+        child: AbsorbPointer(
+          absorbing: disabled,
+          child: DecoratedBox(
+            position: DecorationPosition.foreground,
+            decoration: BoxDecoration(
+              color: disabled
+                  ? PhotoWallAlbumStyle.theme.colorScheme.surface
+                      .withValues(alpha: .85)
+                  : null,
+            ),
+            child: child,
+          ),
+        ),
+      );
+}
+
 /// The corner target stays larger than the visible check mark.
 class PhotoWallSelectionMark extends StatelessWidget {
   const PhotoWallSelectionMark({

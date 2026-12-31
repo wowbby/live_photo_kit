@@ -14,9 +14,11 @@ import 'package:live_photo_kit/src/ui/photo_wall_preview_motion.dart';
 import 'package:photo_manager/photo_manager.dart';
 
 class _WallBridge extends MediaBridge {
+  _WallBridge({this.wall = true});
+  final bool wall;
+
   @override
-  PhotoPickerOptions get options =>
-      const PhotoPickerOptions(photoWallAlbum: true);
+  PhotoPickerOptions get options => PhotoPickerOptions(photoWallAlbum: wall);
 
   @override
   Future<MediaAsset> inspect(String id, {bool refresh = false}) async =>
@@ -28,6 +30,87 @@ class _WallBridge extends MediaBridge {
 }
 
 void main() {
+  for (final limit in [1, 2]) {
+    testWidgets('full wall preview disables unchecked taps at limit $limit',
+        (tester) async {
+      const first = SelectedAsset(id: 'first', name: 'first');
+      const second = SelectedAsset(id: 'second', name: 'second');
+      const third = SelectedAsset(id: 'third', name: 'third');
+      final changes = <List<String>>[];
+      final validations = <String>[];
+      await tester.pumpWidget(MaterialApp(
+          home: PhotoPreviewScreen(
+        bridge: _WallBridge(),
+        assets: const [first, second, third],
+        initialSelection: [first, if (limit == 2) third],
+        maxSelection: limit,
+        autoPlayOnEntry: false,
+        validateSelection: (asset, _) async => validations.add(asset.id),
+        onSelectionChanged: (items) =>
+            changes.add(items.map((item) => item.id).toList()),
+      )));
+      await tester.pumpAndSettle();
+      final pages = find.byKey(const Key('photo-preview-pages'));
+      final toggle = find.byKey(const Key('preview-selection-toggle'));
+      final firstThumb = find.byKey(const Key('preview-thumbnail-first'));
+      final secondThumb = find.byKey(const Key('preview-thumbnail-second'));
+      Future<void> tap(Finder target) async {
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+
+      // Keep the old slot, then fill the last vacancy from a different page.
+      await tap(toggle);
+      await tester.drag(pages, const Offset(-600, 0));
+      await tester.pumpAndSettle();
+      await tap(toggle);
+      expect(changes.last, [if (limit == 2) 'third', 'second']);
+      expect(find.byKey(const Key('preview-deselected-first')), findsOneWidget);
+      await tap(firstThumb);
+      expect(tester.widget<PageView>(pages).controller!.page, 1);
+      expect(tester.widget<InkWell>(firstThumb).onTap, isNull);
+
+      // Browsing still works. An unchecked page cannot replace a full selection.
+      await tester.drag(pages, const Offset(600, 0));
+      await tester.pumpAndSettle();
+      expect(tester.widget<PageView>(pages).controller!.page, 0);
+      expect(tester.widget<IconButton>(toggle).onPressed, isNull);
+      await tap(toggle);
+      expect(changes, hasLength(2));
+      expect(validations, ['second']);
+      expect(find.textContaining('最多选择'), findsNothing);
+
+      await tap(secondThumb);
+      await tap(toggle);
+      await tap(firstThumb);
+      expect(tester.widget<PageView>(pages).controller!.page, 0);
+      await tap(toggle);
+      expect(changes.last, [if (limit == 2) 'third', 'first']);
+      expect(validations, ['second', 'first']);
+    });
+  }
+
+  testWidgets('non-wall single selection still allows direct replacement',
+      (tester) async {
+    const first = SelectedAsset(id: 'first', name: 'first');
+    const second = SelectedAsset(id: 'second', name: 'second');
+    final changes = <String>[];
+    await tester.pumpWidget(MaterialApp(
+        home: PhotoPreviewScreen(
+      bridge: _WallBridge(wall: false),
+      assets: const [first, second],
+      initialSelection: const [first],
+      initialIndex: 1,
+      maxSelection: 1,
+      autoPlayOnEntry: false,
+      onSelectionChanged: (items) => changes.add(items.single.id),
+    )));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const Key('preview-selection-toggle')));
+    await tester.pumpAndSettle();
+    expect(changes, ['second']);
+  });
+
   testWidgets(
       'direct album preview shows the current photo in a temporary slot',
       (tester) async {

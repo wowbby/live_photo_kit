@@ -1,7 +1,9 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:live_photo_kit/src/api/photo_picker_options.dart';
@@ -33,6 +35,141 @@ class _LocalGrid extends _Bridge {
 }
 
 void main() {
+  for (final limit in [1, 2]) {
+    testWidgets('wall at $limit ignores unselected photos until deselection',
+        (tester) async {
+      const channel = MethodChannel('live_photo_kit/media');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final authorized = <String>[];
+      final first = Completer<bool>();
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'wallAlbumPermission':
+            return true;
+          case 'wallAlbumPage':
+            return [
+              for (final id in ['a', 'b', 'c']) {'id': id}
+            ];
+          case 'wallAlbumAuthorize':
+            authorized.add(call.arguments['id'] as String);
+            return authorized.length == 1 ? first.future : true;
+          case 'inspect':
+            return {'assetId': call.arguments['assetId'], 'format': 'still'};
+        }
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await tester.pumpWidget(MaterialApp(
+        home: OhosPhotoPickerScreen(
+          bridge: _Bridge(),
+          initialSelection: const [],
+          maxAssets: limit,
+        ),
+      ));
+      await tester.pumpAndSettle();
+      Finder cell(String id) => find.byKey(ValueKey(id));
+      Finder mark(String id) => find.byKey(ValueKey('album-select-$id'));
+      Finder tile(String id) => find.descendant(
+          of: cell(id), matching: find.byType(PhotoWallGridTile));
+      bool disabled(String id) =>
+          tester.widget<PhotoWallGridTile>(tile(id)).disabled;
+
+      // Queue one more tap than allowed before the first check completes.
+      await tester.tap(mark('a'));
+      if (limit == 2) await tester.tap(mark('b'));
+      await tester.tap(mark('c'));
+      first.complete(true);
+      await tester.pumpAndSettle();
+      expect(authorized, ['a', if (limit == 2) 'b']);
+      expect(find.textContaining('最多选择'), findsNothing);
+      expect(disabled('a'), isFalse);
+      expect(disabled('c'), isTrue);
+      final semantics = tester.getSemantics(tile('c')).getSemanticsData();
+      expect(semantics.hasAction(ui.SemanticsAction.tap), isFalse);
+      expect(semantics.hasFlag(ui.SemanticsFlag.isEnabled), isFalse);
+
+      await tester.tapAt(tester.getCenter(cell('c')));
+      await tester.pumpAndSettle();
+      expect(find.byType(PhotoPreviewScreen), findsNothing);
+      await tester.tapAt(tester.getCenter(mark('c')));
+      await tester.pumpAndSettle();
+      expect(authorized, isNot(contains('c')));
+      expect(find.textContaining('最多选择'), findsNothing);
+      expect(find.text('上传（$limit）'), findsOneWidget);
+
+      await tester.tap(cell('a'));
+      await tester.pumpAndSettle();
+      final preview =
+          tester.widget<PhotoPreviewScreen>(find.byType(PhotoPreviewScreen));
+      expect(
+          preview.assets.map((asset) => asset.id), ['a', if (limit == 2) 'b']);
+      await tester.tap(find.byKey(const Key('preview-selection-done')));
+      await tester.pumpAndSettle();
+      await tester.tap(mark('a'));
+      await tester.pumpAndSettle();
+      expect(disabled('c'), isFalse);
+      await tester.tap(mark('c'));
+      await tester.pumpAndSettle();
+      expect(authorized.last, 'c');
+      expect(disabled('a'), isTrue);
+      expect(disabled('c'), isFalse);
+    });
+  }
+
+  testWidgets('wall actions stay above the gesture inset on a white surface',
+      (tester) async {
+    const channel = MethodChannel('live_photo_kit/media');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'wallAlbumPermission') return true;
+      if (call.method == 'wallAlbumPage') return [];
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    const surface = Key('album-surface');
+    const scale = 3.35;
+    tester.view.devicePixelRatio = scale;
+    tester.view.physicalSize = const Size(1256, 2760);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPadding);
+    addTearDown(tester.view.resetViewPadding);
+    final bridge = _Bridge();
+    for (final bottom in [0.0, 94.0, 0.0]) {
+      tester.view.viewPadding = FakeViewPadding(bottom: bottom);
+      tester.view.padding = FakeViewPadding(bottom: bottom);
+      await tester.pumpWidget(MaterialApp(
+        home: RepaintBoundary(
+          key: surface,
+          child: OhosPhotoPickerScreen(
+            bridge: bridge,
+            initialSelection: const [],
+            maxAssets: 9,
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      for (final action in ['album-preview', 'album-confirm']) {
+        final center = tester.getCenter(find.byKey(Key(action)));
+        expect(center.dy, closeTo((2760 - bottom) / scale - 30, .01));
+      }
+      final boundary =
+          tester.renderObject<RenderRepaintBoundary>(find.byKey(surface));
+      final image = boundary.toImageSync();
+      try {
+        final bytes = (await tester.runAsync(
+            () => image.toByteData(format: ui.ImageByteFormat.rawRgba)))!;
+        for (final x in [1, image.width ~/ 2, image.width - 2]) {
+          final index = ((image.height - 2) * image.width + x) * 4;
+          expect(bytes.getUint32(index), 0xffffffff,
+              reason: 'bottom=$bottom x=$x');
+        }
+      } finally {
+        image.dispose();
+      }
+    }
+  });
+
   testWidgets(
       'local mixed grid uses an existing grant, right-hand checks and a local action',
       (tester) async {
